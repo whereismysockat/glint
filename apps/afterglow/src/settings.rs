@@ -23,7 +23,7 @@ use windows::core::{HSTRING, w};
 use glint_shell::afterglow::MAIN_CLASS;
 
 use crate::app::{AMBER, BUILD, WM_HOTKEY_PAUSE, WM_PREVIEW_NOTE, WM_RELOAD};
-use crate::config::{APP, Config, LENGTHS, MEMORY_CAPS, MIN_MEMORY_MB, NAMES, Place, default_output_dir};
+use crate::config::{APP, Config, Encoder, LENGTHS, MEMORY_CAPS, MIN_MEMORY_MB, NAMES, Place, default_output_dir};
 
 pub const SETTINGS_ARG: &str = "--settings";
 pub const TITLE: &str = "afterglow settings";
@@ -283,6 +283,21 @@ impl Settings {
                 hint(ui, "this pc can't play av1: get \"av1 video extension\" from the microsoft store", p.warn);
             });
         });
+        row(ui, look, "encoder", 7.0, |ui| {
+            let modes = [(Encoder::Auto, "auto"), (Encoder::Hardware, "gpu"), (Encoder::Software, "cpu")];
+            widgets::segmented(ui, look, &mut self.cfg.encoder, &modes, Some(224.0));
+            let text = match self.cfg.encoder {
+                Encoder::Auto => "the gpu's when it can, the cpu's when not",
+                Encoder::Hardware => "the gpu's encoder only",
+                Encoder::Software => "the cpu's; h.264 only, uses a lot of cpu",
+            };
+            hint(ui, text, p.t3);
+            if self.cfg.encoder == Encoder::Software && self.cfg.codec != CodecName::H264 {
+                hint(ui, "cpu encoding needs h.264", p.warn);
+            } else if self.cfg.encoder == Encoder::Software && self.cfg.fps != 30 {
+                hint(ui, "30 fps halves the cpu load", p.t3);
+            }
+        });
         let current = Some(self.cfg.quality).filter(|q| self.cfg.bitrate == 0 && PRESETS.iter().any(|(p, _)| p == q));
         let (average, _) = self.cfg.rate(size, hz);
         let minute = size_label(average * 60.0);
@@ -446,6 +461,7 @@ impl Settings {
                 n(a.monitor == b.monitor)
                     + n(a.fps == b.fps)
                     + n(a.codec == b.codec)
+                    + n(a.encoder == b.encoder)
                     + n(a.bitrate == b.bitrate)
                     + n(a.quality == b.quality)
                     + n(a.max_memory_mb == b.max_memory_mb)
@@ -510,6 +526,7 @@ impl Pages for Settings {
                 c.monitor = d.monitor;
                 c.fps = d.fps;
                 c.codec = d.codec;
+                c.encoder = d.encoder;
                 c.bitrate = d.bitrate;
                 c.quality = d.quality;
                 c.max_memory_mb = d.max_memory_mb;
@@ -555,6 +572,7 @@ impl Pages for Settings {
         !self.keys.listening()
             && glint_core::naming::pattern_problem(&self.cfg.file_name).is_none()
             && (!self.custom_memory || typed_memory(&self.memory_text).is_some())
+            && !(self.cfg.encoder == Encoder::Software && self.cfg.codec != CodecName::H264)
     }
 
     fn save(&mut self) -> bool {
@@ -799,6 +817,17 @@ mod tests {
         app.pages.reset(Page::Video);
         assert!(!app.pages.custom_memory, "a reset goes back to a preset");
         assert_eq!(app.pages.memory_text, "1024");
+    }
+
+    #[test]
+    fn cpu_encoding_needs_h264_to_save() {
+        let mut s = Settings::new(Config::default(), None, no_updates());
+        s.cfg.encoder = Encoder::Software;
+        assert!(s.can_save(), "h.264 on the cpu is fine");
+        s.cfg.codec = CodecName::Av1;
+        assert!(!s.can_save(), "there is no software av1 encoder");
+        s.cfg.codec = CodecName::H264;
+        assert!(s.can_save());
     }
 
     #[test]

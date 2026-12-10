@@ -126,6 +126,20 @@ fn encode<O: Output<Frame = u32>>(
     now: fn() -> i64,
     tracks: usize,
 ) -> Run {
+    encode_with(frames, output, events, pauses, abort, now, None, tracks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_with<O: Output<Frame = u32>>(
+    frames: &mut FakeFrames,
+    output: &mut O,
+    events: Vec<Event<usize>>,
+    pauses: Pauses,
+    abort: bool,
+    now: fn() -> i64,
+    keepalive: Option<i64>,
+    tracks: usize,
+) -> Run {
     let (tx, rx) = mpsc::channel();
     for e in events {
         tx.send(e).unwrap();
@@ -135,7 +149,7 @@ fn encode<O: Output<Frame = u32>>(
     let abort = AtomicBool::new(abort);
     let pauses = Mutex::new(pauses);
     let ctl = Control { abort: &abort, pauses: &pauses, now, clicks: Clicks::Off, keys: video::Keys::Off };
-    let stats = video::run(frames, output, &rx, &free_tx, &ctl, 10.0, tracks);
+    let stats = video::run(frames, output, &rx, &free_tx, &ctl, 10.0, keepalive, tracks);
     Run { stats, freed: free_rx.try_iter().collect() }
 }
 
@@ -193,12 +207,54 @@ fn a_still_screen_keeps_getting_frames_while_recording() {
             tx.send(Event::End { at: now() }).unwrap();
             written
         });
-        let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, 0);
+        let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, None, 0);
         assert!(stats.is_ok(), "{stats:?}");
         watch.join().unwrap()
     });
 
     assert_eq!(written, [(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
+    assert!(get(&log).contents.iter().all(|c| *c == (Some(0), Some((1, 1)))));
+}
+
+#[test]
+fn a_still_screen_only_gets_a_keepalive_frame() {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    fn now() -> i64 {
+        START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64 / 100
+    }
+    let log = Shared::default();
+    let (tx, rx) = mpsc::channel();
+    tx.send(frame(Some(0), now(), Some((1, 1)))).unwrap();
+    let (free_tx, _free_rx) = mpsc::channel();
+    let (abort, pauses) = (AtomicBool::new(false), Mutex::new(Pauses::default()));
+    let ctl = Control { abort: &abort, pauses: &pauses, now, clicks: Clicks::Off, keys: video::Keys::Off };
+    let written = std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while get(&log).video.len() < 3 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let written = get(&log).video.clone();
+            tx.send(Event::End { at: now() }).unwrap();
+            written
+        });
+        // 60 fps, but a still screen only gets a frame every 100 ms
+        let stats = video::run(
+            &mut FakeFrames::new(&log),
+            &mut FakeOutput { log: log.clone() },
+            &rx,
+            &free_tx,
+            &ctl,
+            60.0,
+            Some(100 * MS),
+            0,
+        );
+        assert!(stats.is_ok(), "{stats:?}");
+        watch.join().unwrap()
+    });
+
+    assert_eq!(written.len(), 3, "{written:?}");
+    assert!(written.windows(2).all(|w| w[1].1 - w[0].1 >= 50 * MS), "frames are keepalives, not every slot: {written:?}");
     assert!(get(&log).contents.iter().all(|c| *c == (Some(0), Some((1, 1)))));
 }
 
@@ -307,7 +363,7 @@ fn run_clicks(events: Vec<Event<usize>>, pauses: Pauses, now: fn() -> i64, click
     let (free_tx, free_rx) = mpsc::channel();
     let (abort, pauses) = (AtomicBool::new(false), Mutex::new(pauses));
     let ctl = Control { abort: &abort, pauses: &pauses, now, clicks, keys: video::Keys::Off };
-    let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, 0);
+    let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, None, 0);
     (Run { stats, freed: free_rx.try_iter().collect() }, log)
 }
 
@@ -391,7 +447,7 @@ fn run_keys(events: Vec<Event<usize>>, pauses: Pauses, now: fn() -> i64, keys: v
     let (free_tx, free_rx) = mpsc::channel();
     let (abort, pauses) = (AtomicBool::new(false), Mutex::new(pauses));
     let ctl = Control { abort: &abort, pauses: &pauses, now, clicks: Clicks::Off, keys };
-    let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, 0);
+    let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, None, 0);
     (Run { stats, freed: free_rx.try_iter().collect() }, log)
 }
 
@@ -600,6 +656,7 @@ impl Backend for Fake {
             path: self.path,
             clicks: self.mouse.then_some(clicks),
             keys: None,
+            keepalive: None,
             notices: vec!["the software encoder".into()],
         })
     }

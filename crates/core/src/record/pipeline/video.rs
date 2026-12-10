@@ -117,6 +117,32 @@ impl<T> Video<T> {
         Ok(())
     }
 
+    /// A still screen is due a keepalive frame: one every `period` (100 ns units), not one per
+    /// slot. It keeps the replay buffer's end near the wall clock without encoding duplicates.
+    fn keepalive_due(&self, t: i64, period: i64) -> bool {
+        if !self.have_image {
+            return false;
+        }
+        let Some(start) = self.start else { return false };
+        let Some((_, ps)) = &self.pending else { return false };
+
+        self.slot(t) > *ps && t - (start + self.slot_time(*ps)) >= period
+    }
+
+    /// Outputs the pending image again when a still screen is due its keepalive; the previous
+    /// frame's duration then reaches `t`, which is all a duplicate would have added.
+    fn keepalive<F, O>(&mut self, frames: &mut F, output: &mut O, t: i64, period: i64) -> Result<(), String>
+    where
+        F: Frames<Frame = T>,
+        O: Output<Frame = T>,
+    {
+        if self.keepalive_due(t, period) {
+            self.frame(frames, output, t)?;
+        }
+
+        Ok(())
+    }
+
     fn frame<F, O>(&mut self, frames: &mut F, output: &mut O, t: i64) -> Result<(), String>
     where
         F: Frames<Frame = T>,
@@ -161,6 +187,7 @@ fn write_audio<O: Output>(output: &mut O, at: i64, placed: &[Vec<i16>], tracks: 
 
 /// Consumes capture and audio events until both have ended, then finalizes the output
 /// (skipped when `abort` is set: the file is going to be deleted).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run<F, O>(
     frames: &mut F,
     output: &mut O,
@@ -168,6 +195,7 @@ pub(super) fn run<F, O>(
     free: &Sender<F::Image>,
     ctl: &Control,
     fps: f64,
+    keepalive: Option<i64>,
     tracks: usize,
 ) -> Result<Stats, String>
 where
@@ -213,7 +241,10 @@ where
                 if end.is_none()
                     && let Some(now) = lock(ctl.pauses).active((ctl.now)())
                 {
-                    v.fill_before(frames, output, now)?;
+                    match keepalive {
+                        Some(period) => v.keepalive(frames, output, now, period)?,
+                        None => v.fill_before(frames, output, now)?,
+                    }
                 }
                 match rx.recv_timeout(tick) {
                     Ok(e) => Some(e),
@@ -226,7 +257,9 @@ where
             None => {}
             Some(Event::Pointer(shape)) => frames.set_pointer(&shape),
             Some(Event::End { at }) => {
-                if let Some(t) = lock(ctl.pauses).active(at) {
+                if keepalive.is_none()
+                    && let Some(t) = lock(ctl.pauses).active(at)
+                {
                     v.fill_before(frames, output, t)?;
                 }
                 end = Some(at);
@@ -266,7 +299,9 @@ where
             }
             Some(Event::Frame { image, at, cursor }) => {
                 let t = lock(ctl.pauses).active(at);
-                if let Some(t) = t {
+                if keepalive.is_none()
+                    && let Some(t) = t
+                {
                     v.fill_before(frames, output, t)?;
                 }
                 if let Some(image) = image {

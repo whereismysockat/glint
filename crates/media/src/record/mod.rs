@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use glint_core::config::audio::AudioSource;
 use glint_core::geom::rect::Rect;
 use glint_core::record::Codec;
+use glint_core::record::negotiate::Force;
 
 #[cfg(windows)]
 mod apps;
@@ -80,6 +81,12 @@ pub struct Params {
     pub audio: Vec<AudioSource>,
     pub track_names: Vec<String>,
     pub path: PathBuf,
+    /// A still screen is re-encoded this often (100 ns units), not every slot; `None` keeps the
+    /// constant frame rate. The replay buffer uses this: duplicate frames cost full-frame copies
+    /// and encodes, and a held frame carries the same picture for less.
+    pub keepalive: Option<i64>,
+    /// The encoder the caller wants, or the environment's test override; see [`Force`].
+    pub force: Force,
 }
 
 #[derive(Clone, Copy, Debug)]

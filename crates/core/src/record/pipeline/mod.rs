@@ -239,6 +239,10 @@ pub struct Parts<B: Backend> {
     pub path: PathBuf,
     pub clicks: Option<ClickCapture<B::Mouse>>,
     pub keys: Option<KeyCapture<B::Keys>>,
+    /// When set, a still screen only gets a frame this often (100 ns units) instead of one per
+    /// slot: afterglow's replay buffer does not need a constant frame rate, and encoding every
+    /// duplicate costs a full-frame copy and an encode each time. `None` keeps every slot.
+    pub keepalive: Option<i64>,
     /// Told to the user when recording starts; see [`Recorder::notices`].
     pub notices: Vec<String>,
 }
@@ -377,7 +381,7 @@ fn run_session<B: Backend>(
     abort: &AtomicBool,
     pauses: &Arc<Mutex<Pauses>>,
 ) -> Result<Summary, String> {
-    let Parts { capture, mut frames, mut output, audio, fps, path, clicks, keys, notices: _ } = parts;
+    let Parts { capture, mut frames, mut output, audio, fps, path, clicks, keys, keepalive, notices: _ } = parts;
     let OpenedAudio { sources, tracks, issues: mut audio_issues } = audio;
     let names: Vec<String> = tracks.iter().map(|t| t.name.clone()).collect();
     let routes: Vec<Vec<usize>> = tracks.into_iter().map(|t| t.sources).collect();
@@ -451,7 +455,7 @@ fn run_session<B: Backend>(
             format!("failed to spawn capture thread: {e}")
         })?;
     let control = video::Control { abort, pauses, now: B::now, clicks: mode, keys: kmode };
-    let enc_res = video::run(&mut frames, &mut output, &rx, &free_tx, &control, fps, names.len());
+    let enc_res = video::run(&mut frames, &mut output, &rx, &free_tx, &control, fps, keepalive, names.len());
     if enc_res.is_err() {
         stop.store(true, Ordering::SeqCst);
     }

@@ -9,6 +9,7 @@ use glint_core::config::audio::{AudioSource, MAX_TRACKS, SourceKind};
 use glint_core::config::hotkeys::parse_hotkey;
 use glint_core::naming::{Names, pattern_problem};
 use glint_core::paths::app_dir_for;
+use glint_core::record::negotiate::{Engine, Force};
 use serde::Deserialize;
 
 pub const APP: &str = "afterglow";
@@ -18,6 +19,25 @@ pub const LENGTHS: [u32; 5] = [30, 60, 120, 300, 600];
 pub const MEMORY_CAPS: [u32; 5] = [256, 512, 1024, 2048, 4096];
 /// The least the buffer can be capped at, in MB.
 pub const MIN_MEMORY_MB: u32 = 64;
+
+/// What encodes the buffer: the GPU when it can, the CPU's software encoder, or whichever works.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Encoder {
+    Auto,
+    Hardware,
+    Software,
+}
+
+impl Encoder {
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoder::Auto => "auto",
+            Encoder::Hardware => "hardware",
+            Encoder::Software => "software",
+        }
+    }
+}
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -36,6 +56,8 @@ pub struct Config {
     /// 0: the monitor's refresh rate.
     pub fps: u32,
     pub codec: CodecName,
+    /// Which encoder records: the GPU's, the CPU's, or whichever the machine has.
+    pub encoder: Encoder,
     /// Average Mbit/s, which fixes the buffer's size; 0 records at the constant `quality` instead.
     pub bitrate: u32,
     /// Constant QP, 0-51: lower is sharper and bigger.
@@ -66,6 +88,7 @@ impl Default for Config {
             fps: 60,
             // hevc and av1 need a decoder windows doesn't ship to be played or trimmed: opt in
             codec: CodecName::H264,
+            encoder: Encoder::Auto,
             // constant quality at glint's "balanced": the memory cap keeps busy scenes in check
             bitrate: 0,
             quality: 23,
@@ -141,7 +164,22 @@ impl Config {
         if self.max_memory_mb < MIN_MEMORY_MB {
             return Err(format!("max_memory_mb must be at least {MIN_MEMORY_MB}, got {}", self.max_memory_mb));
         }
+        if self.encoder == Encoder::Software && self.codec != CodecName::H264 {
+            return Err("encoder = \"software\" needs codec = \"h264\": windows has no software hevc or av1 encoder".into());
+        }
         Ok(())
+    }
+
+    /// The encoder choice as the recorder takes it.
+    pub fn force(&self) -> Force {
+        Force {
+            engine: match self.encoder {
+                Encoder::Auto => None,
+                Encoder::Hardware => Some(Engine::Hardware),
+                Encoder::Software => Some(Engine::Software),
+            },
+            input: None,
+        }
     }
 
     /// Bytes a second of recording takes on a `w` × `h` monitor refreshing at `hz`: on average and
@@ -175,6 +213,7 @@ impl Config {
             CodecName::Hevc => "hevc",
             CodecName::Av1 => "av1",
         };
+        let encoder = self.encoder.name();
         let update_mode = match self.update_mode {
             UpdateMode::Auto => "auto",
             UpdateMode::Notify => "notify",
@@ -223,6 +262,10 @@ monitor = {monitor}
 fps = {fps}
 codec = "{codec}"
 
+# Which encoder records: "auto" takes the GPU's when it can and the CPU's when not, "hardware"
+# keeps everything on the GPU, and "software" runs on the CPU (h.264 only, uses a lot of cpu).
+encoder = "{encoder}"
+
 # Average Mbit/s (a minute takes about 7.5 MB per Mbit/s); 0 uses the constant quality below
 # instead (h.264's QP scale, 0-51: lower is sharper and bigger; av1's 0-63 is matched to it),
 # whose size depends on what's on screen.
@@ -261,6 +304,7 @@ audio_track_names = [{names}]
             file_name = q(&self.file_name),
             monitor = self.monitor,
             fps = self.fps,
+            encoder = encoder,
             bitrate = self.bitrate,
             quality = self.quality,
             memory = self.max_memory_mb,
@@ -357,6 +401,7 @@ mod tests {
             monitor: 2,
             fps: 0,
             codec: CodecName::Hevc,
+            encoder: Encoder::Hardware,
             bitrate: 0,
             quality: 18,
             max_memory_mb: 4096,
@@ -452,5 +497,10 @@ mod tests {
         assert!(bad.check().unwrap_err().contains("save_hotkey"));
         let bad = Config { file_name: "clips/../a:b".into(), ..Config::default() };
         assert!(bad.check().unwrap_err().contains("file_name"));
+
+        let bad = Config { encoder: Encoder::Software, codec: CodecName::Av1, ..Config::default() };
+        assert!(bad.check().unwrap_err().contains("software"));
+        let ok = Config { encoder: Encoder::Software, codec: CodecName::H264, ..Config::default() };
+        assert_eq!(ok.force().engine, Some(Engine::Software));
     }
 }

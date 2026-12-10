@@ -31,6 +31,10 @@ struct Feed {
     dst: (u32, u32),
     /// An image of this output has been captured.
     seen: bool,
+    /// When the last image was copied (100 ns units, from its present time).
+    last: Option<i64>,
+    /// The region changed since the last copied image; the next output slot takes it.
+    dirty: bool,
     pointer: Pointer,
 }
 
@@ -67,6 +71,9 @@ pub(super) struct Capture {
     /// The fastest output: polling waits on it, the others are only checked.
     pacer: usize,
     wait_ms: u32,
+    /// The shortest gap between copied images (100 ns units): the output frame rate, not the
+    /// monitor's. A 60 fps recording on a 164 Hz display copies a third of the desktop images.
+    slot: Option<i64>,
     /// The region assembled from all outputs; `None` with a single output, which copies
     /// straight into the ring.
     compose: Option<ID3D11Texture2D>,
@@ -83,6 +90,12 @@ pub(super) struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
+    /// Follows a rate the encoder negotiated below the one asked for.
+    pub(super) fn set_fps(&mut self, fps: f64) {
+        self.slot = (fps.is_finite() && fps > 0.0).then(|| (1e7 / fps).round() as i64);
+        self.wait_ms = wait_ms(fps, self.feeds.len());
+    }
+
     pub(super) unsafe fn new(p: &Params) -> Result<Self, String> {
         unsafe {
             let Some(first) = p.sources.first() else { return Err("no monitor to record".into()) };
@@ -114,9 +127,22 @@ impl Capture {
                 let rate = dd.ModeDesc.RefreshRate;
                 rates.push(if rate.Denominator != 0 { rate.Numerator as f64 / rate.Denominator as f64 } else { 0.0 });
                 let pointer = Pointer::default();
-                feeds.push(Feed { output, dupl: Some(dupl), desktop, rotation, part, src, dst, seen: false, pointer });
+                feeds.push(Feed {
+                    output,
+                    dupl: Some(dupl),
+                    desktop,
+                    rotation,
+                    part,
+                    src,
+                    dst,
+                    seen: false,
+                    last: None,
+                    dirty: false,
+                    pointer,
+                });
             }
 
+            let slot = (p.fps.is_finite() && p.fps > 0.0).then(|| (1e7 / p.fps).round() as i64);
             let compose = if feeds.len() > 1 {
                 let desc = texture_desc(r, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_FLAG(0));
                 let mut t = None;
@@ -160,6 +186,7 @@ impl Capture {
                 ctx,
                 pacer: pacer(&rates),
                 wait_ms: wait_ms(p.fps, feeds.len()),
+                slot,
                 feeds,
                 compose,
                 ring,
@@ -273,32 +300,47 @@ impl Capture {
                 Err(e) => return Err(format!("AcquireNextFrame: {} (0x{:08X})", e.message(), e.code().0 as u32)),
             }
 
+            let present = (info.LastPresentTime != 0).then(|| hns(info.LastPresentTime));
             let f = &mut self.feeds[i];
-            if info.LastPresentTime != 0
-                && let Some(res) = &res
-                && (!f.seen || region_changed(&dupl, &info, f.src, &mut self.meta))
-            {
-                if f.seen && info.AccumulatedFrames > 1 {
-                    self.stats.coalesced += info.AccumulatedFrames as u64 - 1;
+            if let (Some(now), Some(res)) = (present, &res) {
+                let due = frame_due(f.last, now, self.slot);
+                // The dirty rects only cover the frames acquired since the last one released, so
+                // even skipped frames must be read: a change they carry waits for the next slot.
+                if !f.seen {
+                    f.dirty = true;
+                } else if !f.dirty {
+                    f.dirty = region_changed(&dupl, &info, f.src, &mut self.meta);
                 }
-                let desk: ID3D11Texture2D = res.cast().ctx("desktop texture")?;
-                let rot = self.rotator.as_ref();
-                if let Some(compose) = &self.compose {
-                    put(&self.device, &self.ctx, rot, f, &desk, compose, None)?;
-                    f.seen = true;
-                    tick.composed = true;
-                    tick.stamp = tick.stamp.max(info.LastPresentTime);
-                } else if let Some(s) = self.free.pop() {
-                    let (tex, km) = &self.ring[s];
-                    km.AcquireSync(0, INFINITE).ctx("AcquireSync")?;
-                    let placed = put(&self.device, &self.ctx, rot, f, &desk, tex, Some(s));
-                    km.ReleaseSync(1).ctx("ReleaseSync")?;
-                    placed?;
-                    f.seen = true;
-                    tick.slot = Some(s);
-                    tick.stamp = tick.stamp.max(info.LastPresentTime);
-                } else {
-                    self.stats.dropped += 1;
+                if due && f.dirty {
+                    if f.seen && info.AccumulatedFrames > 1 {
+                        self.stats.coalesced += info.AccumulatedFrames as u64 - 1;
+                    }
+                    let desk: ID3D11Texture2D = res.cast().ctx("desktop texture")?;
+                    let rot = self.rotator.as_ref();
+                    if let Some(compose) = &self.compose {
+                        put(&self.device, &self.ctx, rot, f, &desk, compose, None)?;
+                        f.seen = true;
+                        f.dirty = false;
+                        f.last = Some(now);
+                        tick.composed = true;
+                        tick.stamp = tick.stamp.max(info.LastPresentTime);
+                    } else if let Some(s) = self.free.pop() {
+                        let (tex, km) = &self.ring[s];
+                        km.AcquireSync(0, INFINITE).ctx("AcquireSync")?;
+                        let placed = put(&self.device, &self.ctx, rot, f, &desk, tex, Some(s));
+                        km.ReleaseSync(1).ctx("ReleaseSync")?;
+                        placed?;
+                        f.seen = true;
+                        f.dirty = false;
+                        f.last = Some(now);
+                        tick.slot = Some(s);
+                        tick.stamp = tick.stamp.max(info.LastPresentTime);
+                    } else {
+                        self.stats.dropped += 1;
+                    }
+                } else if !due && f.dirty {
+                    // the monitor presented a newer image than the next output slot needs
+                    self.stats.coalesced += 1;
                 }
             }
             if info.LastMouseUpdateTime != 0 {
@@ -442,6 +484,15 @@ fn copy_rect(region: Rect, desktop: Rect) -> Option<(Rect, (u32, u32))> {
     Some((part.offset(-desktop.x, -desktop.y), ((part.x - region.x) as u32, (part.y - region.y) as u32)))
 }
 
+/// Whether an image presented at `now` (100 ns units) starts a new output slot, given the last
+/// copied image and the slot width. No slot means capture every image.
+fn frame_due(last: Option<i64>, now: i64, slot: Option<i64>) -> bool {
+    match (last, slot) {
+        (Some(last), Some(slot)) => now - last >= slot,
+        _ => true,
+    }
+}
+
 /// Index of the highest refresh rate (the first on ties).
 fn pacer(rates: &[f64]) -> usize {
     rates.iter().enumerate().fold(0, |best, (i, &r)| if r > rates[best] { i } else { best })
@@ -537,6 +588,17 @@ mod tests {
         assert_eq!(pacer(&[75.0, 144.0, 200.0]), 2);
         assert_eq!(pacer(&[60.0, 60.0]), 0);
         assert_eq!(pacer(&[0.0, 0.0]), 0);
+    }
+
+    #[test]
+    fn images_are_copied_once_per_output_slot() {
+        const MS: i64 = 10_000;
+        let slot = Some(1000 * MS / 60);
+        assert!(frame_due(None, 0, slot), "the first image always copies");
+        assert!(!frame_due(Some(0), 6 * MS, slot), "a 164 Hz image in the same 60 fps slot is skipped");
+        assert!(!frame_due(Some(0), 12 * MS, slot));
+        assert!(frame_due(Some(0), 17 * MS, slot), "the next slot copies");
+        assert!(frame_due(Some(0), 17 * MS, None), "no cap copies every image");
     }
 
     #[test]

@@ -383,6 +383,8 @@ fn params(codec: Codec, (w, h): (u32, u32), path: &Path) -> Params {
         audio: Vec::new(),
         track_names: Vec::new(),
         path: path.to_path_buf(),
+        keepalive: None,
+        force: Force::default(),
     }
 }
 
@@ -1079,6 +1081,7 @@ impl Backend for Bench {
                 path: p.path.clone(),
                 clicks: None,
                 keys: None,
+                keepalive: p.keepalive,
                 notices: Vec::new(),
             })
         }

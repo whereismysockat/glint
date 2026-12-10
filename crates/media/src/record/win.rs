@@ -164,15 +164,16 @@ where
     B: Backend<Capture = Capture, Frames = Composer, Audio = audio::Source, Mouse = Hook, Keys = KeyHook>,
 {
     unsafe {
-        let capture = Capture::new(p)?;
+        let mut capture = Capture::new(p)?;
         let audio = open_audio::<audio::Source>(&p.audio, &p.track_names);
         let names = audio.tracks.iter().map(|t| t.name.clone()).collect();
         let gpu = Gpu::open(&capture.adapter, (p.region.w as u32, p.region.h as u32))?;
-        let (output, route, notice, fps) = output(p, &gpu, Force::from_env(), names)?;
+        let (output, route, notice, fps) = output(p, &gpu, Force::from_env().or(p.force), names)?;
         if fps != p.fps {
             log(&format!("recording at {} fps: no encoder takes {}", fps_text(fps), fps_text(p.fps)));
         }
         let p = &Params { fps, ..p.clone() };
+        capture.set_fps(p.fps);
         let frames = Composer::new(p, &capture.handles, gpu, route)?;
         let notices = notice.map(String::from).into_iter().collect();
         let clicks = p.clicks.map(|c| {
@@ -183,7 +184,7 @@ where
             let scale = mouse::scale(p.region);
             KeyCapture { keys: KeyHook::new(o.level), style: KeyStyle::new(o.accent, scale).with(o.pos), scale, burn_in: o.burn_in }
         });
-        Ok(Parts { capture, frames, output, audio, fps: p.fps, path: p.path.clone(), clicks, keys, notices })
+        Ok(Parts { capture, frames, output, audio, fps: p.fps, path: p.path.clone(), clicks, keys, keepalive: p.keepalive, notices })
     }
 }
 

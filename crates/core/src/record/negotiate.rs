@@ -90,12 +90,17 @@ pub fn matrix(route: Route, height: u32) -> Matrix {
 const SMALL: u32 = 256;
 
 /// What the user should hear, once, about recording `size` frames through `route` after the
-/// routes `tried`: the software encoder is slower, and the GPU drivers may be why it's used.
+/// routes `tried`: a software encoder uses a lot of CPU, and when it's a fallback the GPU drivers
+/// may be why.
 pub fn notice(route: Route, tried: &[Tried], (w, h): (u32, u32)) -> Option<&'static str> {
     let refused = tried.iter().any(|t| t.route.engine == Engine::Hardware && matches!(t.why, Refusal::Format(_)));
+    let hardware_tried = tried.iter().any(|t| t.route.engine == Engine::Hardware);
     match route.engine {
         Engine::Software if refused && w.min(h) < SMALL => None,
-        Engine::Software => Some("Recording with the software encoder: slower, check your GPU drivers."),
+        Engine::Software if hardware_tried => {
+            Some("Recording with the software encoder: slower, check your GPU drivers.")
+        }
+        Engine::Software => Some("Recording with the software encoder: it runs on the CPU and uses a lot of it."),
         Engine::Hardware => None,
     }
 }
@@ -135,6 +140,12 @@ impl Force {
             _ => None,
         };
         Force { engine, input }
+    }
+
+    /// This choice, with anything it leaves open taken from `other`. The environment's test
+    /// override wins over a caller's choice.
+    pub fn or(self, other: Force) -> Force {
+        Force { engine: self.engine.or(other.engine), input: self.input.or(other.input) }
     }
 }
 
@@ -347,6 +358,11 @@ mod tests {
         assert_eq!(routes(sw, true), [SW_NV12, SW_ARGB]);
         assert_eq!(routes(Force::parse(Some("hw"), Some("argb")), true), [HW_ARGB]);
         assert_eq!(Force::parse(Some("gpu"), Some("yuv")), Force::default(), "unknown values are ignored");
+        assert_eq!(
+            Force::parse(None, Some("nv12")).or(Force::parse(Some("software"), None)),
+            Force { engine: Some(Engine::Software), input: Some(Input::Nv12) },
+            "each side fills what the other leaves open"
+        );
     }
 
     #[test]

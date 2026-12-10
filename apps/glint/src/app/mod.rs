@@ -325,6 +325,8 @@ impl App {
             audio: self.cfg.audio_sources.clone(),
             track_names: self.cfg.audio_track_names.clone(),
             path,
+            keepalive: None,
+            force: glint_core::record::negotiate::Force::default(),
         };
         let monitors: Vec<Rect> = sel.outputs.iter().map(|o| o.rect).collect();
         if self.cfg.countdown > 0 {
