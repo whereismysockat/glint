@@ -89,8 +89,39 @@ struct Screen {
     hz: f64,
 }
 
-/// The quality presets: constant qp, as glint's smaller / balanced / sharper.
-const PRESETS: [(u32, &str); 3] = [(28, "smaller"), (23, "balanced"), (20, "sharper")];
+/// The quality presets, as glint's smaller / balanced / sharper, each a constant quality (qp) and
+/// encoder effort pair; balanced is the default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Preset {
+    Smaller,
+    Balanced,
+    Sharper,
+}
+
+impl Preset {
+    const ALL: [(Preset, &'static str); 3] =
+        [(Preset::Smaller, "smaller"), (Preset::Balanced, "balanced"), (Preset::Sharper, "sharper")];
+
+    fn values(self) -> (u32, u32) {
+        match self {
+            Preset::Smaller => (28, 50),
+            Preset::Balanced => {
+                let d = Config::default();
+                (d.quality, d.effort)
+            }
+            Preset::Sharper => (20, 100),
+        }
+    }
+
+    /// The preset the settings match (with a constant quality rather than a fixed bitrate).
+    fn of(cfg: &Config) -> Option<Preset> {
+        match cfg.bitrate {
+            0 => Self::ALL.into_iter().map(|(p, _)| p).find(|p| p.values() == (cfg.quality, cfg.effort)),
+            _ => None,
+        }
+    }
+}
+
 /// Where "fixed bitrate" starts when there's no earlier bitrate to go back to.
 const BITRATE: u32 = 15;
 
@@ -130,6 +161,15 @@ fn quality_word(q: u32) -> &'static str {
         21..=24 => "sharp",
         25..=29 => "balanced",
         _ => "small files",
+    }
+}
+
+fn effort_word(e: u32) -> &'static str {
+    match e {
+        0..=24 => "fastest",
+        25..=49 => "fast",
+        50..=69 => "balanced",
+        _ => "best compression",
     }
 }
 
@@ -298,19 +338,23 @@ impl Settings {
                 hint(ui, "30 fps halves the cpu load", p.t3);
             }
         });
-        let current = Some(self.cfg.quality).filter(|q| self.cfg.bitrate == 0 && PRESETS.iter().any(|(p, _)| p == q));
+        let current = Preset::of(&self.cfg);
         let (average, _) = self.cfg.rate(size, hz);
         let minute = size_label(average * 60.0);
         let text = match self.cfg.bitrate {
             0 => format!("≈ {minute} a minute in busy games"),
             _ => format!("≈ {minute} a minute"),
         };
-        if let Some(q) = widgets::preset_row(ui, look, "quality", current, &PRESETS, &text, |ui| self.fine_tune(ui, look)) {
+        let text = match current {
+            Some(_) => text,
+            None => format!("quality {}, effort {} · {text}", self.cfg.quality, self.cfg.effort),
+        };
+        if let Some(p) = widgets::preset_row(ui, look, "quality", current, &Preset::ALL, &text, |ui| self.fine_tune(ui, look)) {
             if self.cfg.bitrate > 0 {
                 self.last_bitrate = self.cfg.bitrate;
                 self.cfg.bitrate = 0;
             }
-            self.cfg.quality = q;
+            (self.cfg.quality, self.cfg.effort) = p.values();
         }
         self.memory_row(ui, look);
     }
@@ -372,7 +416,8 @@ impl Settings {
         });
     }
 
-    /// The fine-tune panel under quality: constant quality or a fixed bitrate, and its slider.
+    /// The fine-tune panel under quality: constant quality or a fixed bitrate, and the encoder
+    /// effort both are recorded with.
     fn fine_tune(&mut self, ui: &mut Ui, look: &Look) {
         let mut fixed = self.cfg.bitrate > 0;
         let modes = [(false, "constant quality"), (true, "fixed bitrate")];
@@ -394,6 +439,8 @@ impl Settings {
             let word = quality_word(self.cfg.quality);
             widgets::tuned_slider(ui, look, "quality", &mut self.cfg.quality, 12..=36, word, "12 ← sharper", "smaller → 36");
         });
+        let word = effort_word(self.cfg.effort);
+        widgets::tuned_slider(ui, look, "encoder effort", &mut self.cfg.effort, 0..=100, word, "0 ← faster", "smaller files → 100");
     }
 
     fn audio(&mut self, ui: &mut Ui, look: &Look) {
@@ -464,6 +511,7 @@ impl Settings {
                     + n(a.encoder == b.encoder)
                     + n(a.bitrate == b.bitrate)
                     + n(a.quality == b.quality)
+                    + n(a.effort == b.effort)
                     + n(a.max_memory_mb == b.max_memory_mb)
             }
             Page::Audio => n(a.audio_sources == b.audio_sources) + n(a.audio_track_names == b.audio_track_names),
@@ -529,6 +577,7 @@ impl Pages for Settings {
                 c.encoder = d.encoder;
                 c.bitrate = d.bitrate;
                 c.quality = d.quality;
+                c.effort = d.effort;
                 c.max_memory_mb = d.max_memory_mb;
             }
             Page::Audio => {
@@ -761,16 +810,81 @@ mod tests {
         s.cfg.length = 300;
         s.cfg.note_position = Place::Bottom;
         s.cfg.quality = 18;
+        s.cfg.effort = 30;
         s.cfg.audio_sources.push(AudioSource::new(SourceKind::Mic, 1));
         s.cfg.output_dir = r"D:\clips".into();
         let counts: Vec<usize> = PAGES.iter().map(|&p| s.changes(p)).collect();
-        assert_eq!(counts, [2, 1, 1, 1, 0, 0]);
+        assert_eq!(counts, [2, 2, 1, 1, 0, 0]);
         s.reset(Page::Video);
-        assert_eq!((s.cfg.quality, s.cfg.length), (23, 300), "video's reset leaves the length alone");
+        assert_eq!((s.cfg.quality, s.cfg.effort, s.cfg.length), (23, 50, 300), "video's reset leaves the length alone");
         s.reset(Page::General);
         assert_eq!((s.cfg.note_position, s.cfg.output_dir.as_str()), (Place::TopRight, r"D:\clips"), "the note goes back, the folder stays");
         assert_eq!(s.resettable(Page::Output), Some(true));
         assert_eq!(s.resettable(Page::About), None);
+    }
+
+    #[test]
+    fn the_quality_row_sets_quality_and_effort_together() {
+        use egui::accesskit::Role;
+        assert_eq!(Preset::of(&Config::default()), Some(Preset::Balanced));
+        assert_eq!(Preset::Smaller.values(), (28, 50));
+        assert_eq!(Preset::Sharper.values(), (20, 100));
+        assert_eq!(Preset::of(&Config { effort: 30, ..Config::default() }), None, "an effort of one's own is custom");
+        assert_eq!(Preset::of(&Config { bitrate: 15, ..Config::default() }), None, "a fixed bitrate is not a preset");
+
+        let cfg = Config { effort: 30, ..Config::default() };
+        let mut app = Frame::new(Settings::new(cfg, None, no_updates()), (WINDOW, WINDOW));
+        app.go(Page::Video);
+        let ctx = egui::Context::default();
+        fonts(&ctx);
+        ctx.enable_accesskit();
+        // the sliders live in the quality row's fine-tune inset
+        ctx.data_mut(|d| d.insert_temp(Id::unique(("fine-tune", "quality")), true));
+        let mut time = 0.0;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut tree = Vec::new();
+        for _ in 0..30 {
+            time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(WINDOW[0], WINDOW[1]))),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            tree = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
+            out.textures_delta.clear();
+        }
+        let named = |role, text: &str| tree.iter().any(|(_, n)| n.role() == role && (n.label() == Some(text) || n.value() == Some(text)));
+        let effort: Vec<_> = tree.iter().filter(|(_, n)| n.role() == Role::Slider && n.label() == Some("encoder effort")).collect();
+        assert!(effort.len() == 1 && effort[0].1.numeric_value() == Some(30.0), "{effort:?}");
+        assert!(named(Role::Slider, "quality"));
+        assert!(named(Role::RadioButton, "custom"), "an effort of one's own is not a preset");
+
+        // picking "sharper" sets the quality and the effort together
+        let sharper = tree
+            .iter()
+            .find(|(_, n)| n.role() == Role::RadioButton && n.label() == Some("sharper"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("the sharper preset");
+        let at = pos2(((sharper.x0 + sharper.x1) / 2.0) as f32, ((sharper.y0 + sharper.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [vec![egui::Event::PointerMoved(at), button(true)], vec![button(false)]] {
+            time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(WINDOW[0], WINDOW[1]))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear();
+        }
+        assert_eq!((app.pages.cfg.quality, app.pages.cfg.effort), (20, 100), "sharper sets both");
     }
 
     #[test]

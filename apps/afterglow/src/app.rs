@@ -439,13 +439,13 @@ impl App {
     }
 
     /// Applies saved settings. What the recording itself is made of (monitor, frame rate, codec,
-    /// quality, sound) takes a new one; a new length or memory cap applies to the buffer as it is,
-    /// and the rest keeps what's buffered.
+    /// quality, effort, sound) takes a new one; a new length or memory cap applies to the buffer
+    /// as it is, and the rest keeps what's buffered.
     fn reload(&mut self) {
         match Config::load() {
             Ok(cfg) => {
                 let recording =
-                    |c: &Config| (c.monitor, c.fps, c.codec, c.encoder, c.bitrate, c.quality, c.audio_sources.clone(), c.audio_track_names.clone());
+                    |c: &Config| (c.monitor, c.fps, c.codec, c.encoder, c.bitrate, c.quality, c.effort, c.audio_sources.clone(), c.audio_track_names.clone());
                 let restart = recording(&cfg) != recording(&self.cfg);
                 let hotkey = cfg.save_hotkey != self.cfg.save_hotkey;
                 let updates = (cfg.update_mode, cfg.update_beta) != (self.cfg.update_mode, self.cfg.update_beta);

@@ -62,6 +62,9 @@ pub struct Config {
     pub bitrate: u32,
     /// Constant QP, 0-51: lower is sharper and bigger.
     pub quality: u32,
+    /// Encoder effort, 0 (fastest) ..= 100 (best compression); the recorder lowers it where the
+    /// chosen preset can't keep up with the region's size and rate.
+    pub effort: u32,
     /// The buffer never holds more than this; it keeps less time instead.
     pub max_memory_mb: u32,
     pub audio_sources: Vec<AudioSource>,
@@ -92,6 +95,7 @@ impl Default for Config {
             // constant quality at glint's "balanced": the memory cap keeps busy scenes in check
             bitrate: 0,
             quality: 23,
+            effort: 50,
             max_memory_mb: 1024,
             audio_sources: vec![AudioSource { tracks: vec![1], ..AudioSource::new(SourceKind::Desktop, 0) }],
             audio_track_names: vec![String::new(); MAX_TRACKS as usize],
@@ -154,6 +158,9 @@ impl Config {
         }
         if self.quality > 51 {
             return Err(format!("quality must be 0-51, got {}", self.quality));
+        }
+        if self.effort > 100 {
+            return Err(format!("effort must be 0-100, got {}", self.effort));
         }
         if self.fps > 240 {
             return Err(format!("fps must be 0-240, got {}", self.fps));
@@ -272,6 +279,10 @@ encoder = "{encoder}"
 bitrate = {bitrate}
 quality = {quality}
 
+# Encoder effort 0-100: higher compresses a bit better but loads the GPU more. afterglow lowers
+# it itself where the encoder's presets can't keep up at the monitor's size and frame rate.
+effort = {effort}
+
 # The buffer never holds more than this many MB; it keeps less time instead.
 max_memory_mb = {memory}
 
@@ -307,6 +318,7 @@ audio_track_names = [{names}]
             encoder = encoder,
             bitrate = self.bitrate,
             quality = self.quality,
+            effort = self.effort,
             memory = self.max_memory_mb,
             autostart = self.launch_at_startup,
             place = self.note_position.name(),
@@ -404,6 +416,7 @@ mod tests {
             encoder: Encoder::Hardware,
             bitrate: 0,
             quality: 18,
+            effort: 75,
             max_memory_mb: 4096,
             launch_at_startup: true,
             note_position: Place::Bottom,
@@ -425,6 +438,7 @@ mod tests {
         let cfg = Config::parse(old).unwrap();
         assert_eq!(cfg.length, 30);
         assert_eq!(cfg.save_hotkey, "Alt+F9");
+        assert_eq!(cfg.effort, 50, "a config from before effort records at the default");
         assert!(!cfg.render().contains("game_events"));
         assert!(Config::parse(&format!("{old}unexpected = true\n")).is_err());
     }
@@ -497,6 +511,10 @@ mod tests {
         assert!(bad.check().unwrap_err().contains("save_hotkey"));
         let bad = Config { file_name: "clips/../a:b".into(), ..Config::default() };
         assert!(bad.check().unwrap_err().contains("file_name"));
+        let bad = Config { effort: 101, ..Config::default() };
+        assert!(bad.check().unwrap_err().contains("effort"));
+        assert!(Config { effort: 0, ..Config::default() }.check().is_ok());
+        assert!(Config { effort: 100, ..Config::default() }.check().is_ok());
 
         let bad = Config { encoder: Encoder::Software, codec: CodecName::Av1, ..Config::default() };
         assert!(bad.check().unwrap_err().contains("software"));
