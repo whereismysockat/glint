@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use glint_core::config::{CodecName, UpdateMode};
+use glint_core::config::{CodecName, MAX_FPS, UpdateMode};
 use glint_core::geom::rect::Rect;
 use glint_core::config::audio::{AudioSource, MAX_TRACKS, SourceKind};
 use glint_core::config::hotkeys::parse_hotkey;
@@ -165,8 +165,8 @@ impl Config {
         if self.effort > 100 {
             return Err(format!("effort must be 0-100, got {}", self.effort));
         }
-        if self.fps > 240 {
-            return Err(format!("fps must be 0-240, got {}", self.fps));
+        if self.fps > MAX_FPS {
+            return Err(format!("fps must be 0-{MAX_FPS}, got {}", self.fps));
         }
         if self.audio_track_names.len() > MAX_TRACKS as usize {
             return Err(format!("audio_track_names has {} names, at most {MAX_TRACKS} fit", self.audio_track_names.len()));
@@ -192,8 +192,15 @@ impl Config {
         }
     }
 
+    /// The frame rate recordings are made at on a monitor refreshing at `hz`: the setting, or the
+    /// monitor's own rate for 0, never above the monitor.
+    pub fn fps_at(&self, hz: f64) -> f64 {
+        if self.fps == 0 { hz } else { (self.fps as f64).min(hz) }
+    }
+
     /// Bytes a second of recording takes on a `w` × `h` monitor refreshing at `hz`: on average and
-    /// in a busy stretch. Exact with a bitrate; with constant quality, [`busy_game_mbps`]'s estimate.
+    /// in a busy stretch. Exact with a bitrate; with constant quality, [`busy_game_mbps`]'s estimate,
+    /// which follows the frame rate from [`fps_at`](Self::fps_at).
     pub fn rate(&self, (w, h): (u32, u32), hz: f64) -> (f64, f64) {
         // the sound: 192 kbit/s per track
         let tracks = self.audio_sources.iter().filter(|s| s.enabled).flat_map(|s| s.tracks.iter()).max().copied();
@@ -202,9 +209,17 @@ impl Config {
             let bytes = (self.bitrate as f64 * 1e6 + audio) / 8.0;
             return (bytes, bytes);
         }
-        let fps = if self.fps == 0 { hz } else { (self.fps as f64).min(hz) };
-        let video = busy_game_mbps(w as f64 * h as f64, fps, self.codec, self.quality) * 1e6;
+        let video = busy_game_mbps(w as f64 * h as f64, self.fps_at(hz), self.codec, self.quality) * 1e6;
         ((video + audio) / 8.0, (video * BUSY_STRETCH + audio) / 8.0)
+    }
+
+    /// Bytes a recording of `seconds` takes on a `w` × `h` monitor refreshing at `hz`, on average
+    /// and in a busy stretch, at the frame rate from [`fps_at`](Self::fps_at).
+    pub fn bytes_for(&self, seconds: f64, (w, h): (u32, u32), hz: f64) -> (f64, f64) {
+        let (average, busy) = self.rate((w, h), hz);
+        let seconds = seconds.max(0.0);
+
+        (average * seconds, busy * seconds)
     }
 
     /// Where saved clips go.
@@ -268,7 +283,7 @@ file_name = {file_name}
 monitor = {monitor}
 
 # Frames per second (0: the monitor's refresh rate) and "h264", "hevc" (about 30 % smaller) or
-# "av1" (about 50 % smaller; needs a GPU that encodes it).
+# "av1" (about 50 % smaller; needs a GPU that encodes it). Higher rates take more memory.
 fps = {fps}
 
 # Encode every frame at that rate (true), or remove still frames to save GPU and output (false).
@@ -291,7 +306,8 @@ quality = {quality}
 # it itself where the encoder's presets can't keep up at the monitor's size and frame rate.
 effort = {effort}
 
-# The buffer never holds more than this many MB; it keeps less time instead.
+# The buffer never holds more than this many MB; it keeps less time instead. A higher frame rate
+# or quality holds less time.
 max_memory_mb = {memory}
 
 # Start afterglow when you sign in to Windows.
@@ -499,6 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_a_length_takes_follows_the_frame_rate() {
+        let near = |a: f64, b: f64| (a / b - 1.0).abs() < 0.05;
+        let at = |fps| Config { fps, quality: 18, audio_sources: vec![], ..Config::default() };
+        let (slow, slow_busy) = at(60).bytes_for(60.0, (3440, 1440), 144.0);
+        let (fast, fast_busy) = at(144).bytes_for(60.0, (3440, 1440), 144.0);
+        assert!(fast > slow && fast_busy > slow_busy, "more frames take more room");
+        assert!(near(slow / fast, 0.85), "60 fps takes about 0.85× of 144: {slow} vs {fast}");
+        assert_eq!(at(0).fps_at(144.0), 144.0, "native follows the monitor");
+        assert_eq!(at(240).fps_at(144.0), 144.0, "frames come at most at the refresh rate");
+        assert_eq!(at(144).bytes_for(120.0, (3440, 1440), 144.0), (fast * 2.0, fast_busy * 2.0), "twice the length, twice the memory");
+    }
+
+    #[test]
     fn notes_sit_in_their_corner_or_middle() {
         let area = Rect { x: -1920, y: 0, w: 1920, h: 1040 };
         let at = |p: Place| p.at(area, (200, 50), 24);
@@ -523,6 +552,8 @@ mod tests {
         assert!(bad.check().unwrap_err().contains("file_name"));
         let bad = Config { effort: 101, ..Config::default() };
         assert!(bad.check().unwrap_err().contains("effort"));
+        let bad = Config { fps: MAX_FPS + 1, ..Config::default() };
+        assert!(bad.check().unwrap_err().contains("fps"));
         assert!(Config { effort: 0, ..Config::default() }.check().is_ok());
         assert!(Config { effort: 100, ..Config::default() }.check().is_ok());
 

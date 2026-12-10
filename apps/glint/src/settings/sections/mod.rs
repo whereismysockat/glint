@@ -5,7 +5,7 @@ mod about;
 pub(super) mod audio;
 pub(super) mod general;
 pub(super) mod output;
-mod recording;
+pub(super) mod recording;
 mod screenshots;
 pub(super) mod toolbar;
 pub(super) mod uploads;

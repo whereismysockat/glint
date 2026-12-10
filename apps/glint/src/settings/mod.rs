@@ -22,6 +22,7 @@ mod sections;
 pub use hotkey_capture::{CAPTURE_ARG, capture_keys};
 use hotkey_capture::{HotkeyField, release_tray_hotkeys};
 use sections::output::Mover;
+use sections::recording::{FPS_PRESETS, typed_fps};
 use sections::toolbar::ToolbarRows;
 use sections::uploads::Uploaders;
 use sections::{SECTIONS, Section};
@@ -57,6 +58,9 @@ struct SettingsApp {
     mover: Mover,
     /// What's typed in the custom accent field; `cfg.accent` follows it while it's a colour.
     accent_text: String,
+    /// The frame rate field is open to type one of your own, and what's typed there.
+    custom_fps: bool,
+    fps_text: String,
     /// The editor toolbar page's list.
     toolbar: ToolbarRows,
 }
@@ -67,6 +71,8 @@ fn repaint() {
 
 impl SettingsApp {
     fn new(cfg: Config, error: Option<String>, updater: Updater) -> SettingsApp {
+        let custom_fps = !FPS_PRESETS.contains(&cfg.fps);
+        let fps_text = cfg.fps.to_string();
         SettingsApp {
             saved: cfg.clone(),
             accent_text: cfg.accent.clone(),
@@ -79,6 +85,8 @@ impl SettingsApp {
             updater,
             audio: AudioEditor::default(),
             mover: Mover::default(),
+            custom_fps,
+            fps_text,
             toolbar: ToolbarRows::default(),
         }
     }
@@ -110,6 +118,10 @@ impl Pages for SettingsApp {
 
     fn reset(&mut self, page: Section) {
         page.reset(&mut self.cfg);
+        if page == Section::Recording {
+            self.custom_fps = !FPS_PRESETS.contains(&self.cfg.fps);
+            self.fps_text = self.cfg.fps.to_string();
+        }
     }
 
     fn show(&mut self, page: Section, ui: &mut Ui, look: &Look) {
@@ -134,7 +146,10 @@ impl Pages for SettingsApp {
     }
 
     fn can_save(&self) -> bool {
-        !self.keys.listening() && !self.toolbar.listening() && pattern_problem(&self.cfg.file_name).is_none()
+        !self.keys.listening()
+            && !self.toolbar.listening()
+            && pattern_problem(&self.cfg.file_name).is_none()
+            && (!self.custom_fps || typed_fps(&self.fps_text).is_some())
     }
 
     /// Writes config.toml and tells the tray app; returns whether it worked.
@@ -164,6 +179,8 @@ impl Pages for SettingsApp {
 
     fn revert(&mut self) {
         self.cfg = self.saved.clone();
+        self.custom_fps = !FPS_PRESETS.contains(&self.cfg.fps);
+        self.fps_text = self.cfg.fps.to_string();
     }
 
     fn leave(&mut self) {
@@ -217,10 +234,14 @@ mod tests {
 
     impl Harness {
         fn new() -> Harness {
+            Harness::with(Config::default())
+        }
+
+        fn with(cfg: Config) -> Harness {
             let ctx = egui::Context::default();
             fonts(&ctx);
             let updater = Updater::at(BUILD, MAIN_CLASS, std::env::temp_dir().join("glint-tests-no-update-status.json"));
-            let app = Frame::new(SettingsApp::new(Config::default(), None, updater), (WINDOW, WINDOW));
+            let app = Frame::new(SettingsApp::new(cfg, None, updater), (WINDOW, WINDOW));
             let screen = vec2(WINDOW[0], WINDOW[1]);
             Harness { ctx, app, frame: eframe::Frame::_new_kittest(), time: 0.0, screen, tree: Vec::new() }
         }
@@ -318,6 +339,47 @@ mod tests {
         h.settle();
         let last = h.control("when it stops");
         assert!(last.bottom() + 9.0 <= WINDOW[1] - FOOTER_H, "{last:?}");
+    }
+
+    #[test]
+    fn frame_rate_offers_presets_and_a_field_of_your_own() {
+        use egui::accesskit::Role;
+        assert_eq!(FPS_PRESETS, [0, 30, 60, 120, 144]);
+        assert_eq!(typed_fps("120"), Some(120));
+        assert_eq!(typed_fps("240"), Some(240));
+        assert_eq!(typed_fps("1"), Some(1));
+        assert_eq!(typed_fps("0"), None, "0 is the native preset");
+        assert_eq!(typed_fps("241"), None);
+        assert_eq!(typed_fps(""), None);
+
+        let mut h = Harness::new();
+        h.ctx.enable_accesskit();
+        h.app.go(Section::Recording);
+        h.settle();
+        let tree = std::mem::take(&mut h.tree);
+        assert_eq!(
+            options(&tree, "frame rate"),
+            picks(&[("native", true), ("30", false), ("60", false), ("120", false), ("144", false), ("custom", false)])
+        );
+        assert!(find(&tree, Role::RadioButton, "240").is_none(), "240 isn't a preset");
+
+        // a rate typed into config.toml opens the field
+        let mut h = Harness::with(Config { fps: 165, ..Config::default() });
+        h.ctx.enable_accesskit();
+        h.app.go(Section::Recording);
+        h.settle();
+        assert!(h.app.pages.custom_fps);
+        assert_eq!(h.app.pages.fps_text, "165");
+        assert!(find(&h.tree, Role::RadioButton, "custom").is_some_and(|n| n.toggled() == Some(egui::accesskit::Toggled::True)));
+        assert!(find(&h.tree, Role::TextInput, "165").is_some(), "the custom rate shows in its field");
+
+        h.app.pages.fps_text = "0".into();
+        assert!(!h.app.pages.can_save(), "a custom rate of 0 is refused");
+        h.app.pages.fps_text = "200".into();
+        assert!(h.app.pages.can_save());
+        h.app.pages.reset(Section::Recording);
+        assert!(!h.app.pages.custom_fps);
+        assert_eq!(h.app.pages.fps_text, "0");
     }
 
     #[test]

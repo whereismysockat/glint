@@ -17,6 +17,9 @@ use audio::AudioSource;
 use hotkeys::parse_hotkey;
 use toolbar::{Slot, ToolKeys};
 
+/// The highest frame rate a recording can ask for.
+pub const MAX_FPS: u32 = 240;
+
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -315,6 +318,9 @@ impl Config {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         let cfg = Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         cfg.check_hotkeys()?;
+        if cfg.fps > MAX_FPS {
+            return Err(format!("fps must be 0-{MAX_FPS}, got {}", cfg.fps));
+        }
         if cfg.quality > 51 {
             return Err(format!("quality must be 0-51, got {}", cfg.quality));
         }
@@ -484,7 +490,7 @@ output_dir = {output_dir}
 # already exists.
 file_name = {file_name}
 
-# Frame rate cap. 0 = the native refresh rate of the monitor being recorded.
+# Frame rate cap, 1-{max_fps}. 0 = the native refresh rate of the monitor being recorded.
 fps = {fps}
 
 # Encode every frame at that rate (true), or remove still frames to save GPU and output (false).
@@ -616,6 +622,7 @@ update_beta = {update_beta}
             output_dir = q(&self.output_dir),
             file_name = q(&self.file_name),
             fps = self.fps,
+            max_fps = MAX_FPS,
             fixed_frame_rate = self.fixed_frame_rate,
             quality = self.quality,
             effort = self.effort,

@@ -1,11 +1,11 @@
 use eframe::egui::{Id, Ui};
-use glint_core::config::{AfterTrim, ClickMode, CodecName, Config, IndicatorInside, Keystrokes};
+use glint_core::config::{AfterTrim, ClickMode, CodecName, Config, IndicatorInside, Keystrokes, MAX_FPS};
 use glint_core::record::keys::Position;
 use glint_ui::widgets::{self, Look, hint, nested_row, row, toggle_row};
 
 use crate::settings::SettingsApp;
 
-const FPS_PRESETS: [u32; 6] = [0, 30, 60, 120, 144, 240];
+pub(in crate::settings) const FPS_PRESETS: [u32; 5] = [0, 30, 60, 120, 144];
 const COUNTDOWN_PRESETS: [u32; 3] = [0, 3, 5];
 
 /// The quality row's presets, each a (quality on h.264's 0-51 scale, encoder effort) pair; balanced
@@ -81,14 +81,50 @@ fn with_current(choices: &[u32], current: u32) -> Vec<u32> {
     all
 }
 
+/// The frame rate a typed field means: 1 to [`MAX_FPS`]; 0 is the native preset.
+pub(in crate::settings) fn typed_fps(text: &str) -> Option<u32> {
+    text.parse().ok().filter(|&fps| (1..=MAX_FPS).contains(&fps))
+}
+
 impl SettingsApp {
     pub(in crate::settings) fn recording(&mut self, ui: &mut Ui, look: &Look) {
         let t3 = look.p.t3;
-        let presets = with_current(&FPS_PRESETS, self.cfg.fps);
-        let labels: Vec<String> = presets.iter().map(|&f| fps_label(f)).collect();
-        let fps: Vec<(u32, &str)> = presets.iter().copied().zip(labels.iter().map(String::as_str)).collect();
+        let labels: Vec<String> = FPS_PRESETS.iter().map(|&f| fps_label(f)).collect();
+        let mut options: Vec<(Option<u32>, &str)> =
+            FPS_PRESETS.iter().copied().zip(labels.iter().map(String::as_str)).map(|(f, label)| (Some(f), label)).collect();
+        options.push((None, "custom"));
+        let preset = FPS_PRESETS.contains(&self.cfg.fps);
+        let mut pick = (!self.custom_fps && preset).then_some(self.cfg.fps);
         row(ui, look, "frame rate", 7.0, |ui| {
-            widgets::segmented(ui, look, &mut self.cfg.fps, &fps, None);
+            if widgets::segmented(ui, look, &mut pick, &options, None).changed() {
+                self.custom_fps = pick.is_none();
+                if let Some(f) = pick {
+                    self.cfg.fps = f;
+                    self.fps_text = f.to_string();
+                } else if self.cfg.fps == 0 {
+                    // native is a preset; a custom field starts at a usual rate
+                    self.cfg.fps = 60;
+                    self.fps_text = 60.to_string();
+                } else {
+                    self.fps_text = self.cfg.fps.to_string();
+                }
+            }
+            let custom = self.custom_fps;
+            widgets::reveal(ui, Id::unique("custom-fps"), custom, |ui| {
+                let typed = typed_fps(&self.fps_text).is_none();
+                let field = widgets::text_field(ui, look, &mut self.fps_text, "120", typed);
+                if field.changed() {
+                    self.fps_text.retain(|c| c.is_ascii_digit());
+                    if let Some(fps) = typed_fps(&self.fps_text) {
+                        self.cfg.fps = fps;
+                    }
+                } else if !field.has_focus() {
+                    self.fps_text = self.cfg.fps.to_string();
+                }
+                if typed_fps(&self.fps_text).is_none() {
+                    hint(ui, format!("type a whole number of fps, 1-{MAX_FPS}"), t3);
+                }
+            });
             let text = match self.cfg.fps {
                 0 => "follows each monitor's refresh rate".to_string(),
                 n => format!("{n} fps, or less on slower monitors"),

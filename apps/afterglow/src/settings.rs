@@ -2,7 +2,7 @@
 //! ([`glint_ui::settings`]): it edits config.toml and asks the tray app to apply it.
 
 use eframe::egui::{self, Id, RichText, Ui};
-use glint_core::config::CodecName;
+use glint_core::config::{CodecName, MAX_FPS};
 use glint_core::format::human_duration;
 use glint_core::geom::monitor::Output;
 use glint_core::icon::icon_rgba;
@@ -78,6 +78,9 @@ pub struct Settings {
     /// The memory field is open to type a cap of one's own, and what's typed there.
     custom_memory: bool,
     memory_text: String,
+    /// The frame rate field is open to type one of your own, and what's typed there.
+    custom_fps: bool,
+    fps_text: String,
 }
 
 /// A monitor the buffer can keep: what the dropdown calls it, its number in [`Config::monitor`],
@@ -144,6 +147,11 @@ fn typed_memory(text: &str) -> Option<u32> {
     text.parse().ok().filter(|&mb| mb >= MIN_MEMORY_MB)
 }
 
+/// The frame rate a typed field means: 1 to [`MAX_FPS`]; 0 is the native preset.
+fn typed_fps(text: &str) -> Option<u32> {
+    text.parse().ok().filter(|&fps| (1..=MAX_FPS).contains(&fps))
+}
+
 /// `bytes` as the memory cap counts them: MB (tens of them past 100) or GB.
 fn size_label(bytes: f64) -> String {
     let mb = bytes / 1_048_576.0;
@@ -152,6 +160,16 @@ fn size_label(bytes: f64) -> String {
     }
     let step = if mb >= 100.0 { 10.0 } else { 1.0 };
     format!("{} MB", (mb / step).round() * step)
+}
+
+/// A frame rate in an estimate: `120 fps`, `59.94 fps`.
+fn fps_label(fps: f64) -> String {
+    if (fps - fps.round()).abs() < 0.01 { format!("{:.0} fps", fps) } else { format!("{fps:.2} fps") }
+}
+
+/// The frame rate an estimate assumes: a bitrate fixes the size, so only constant quality follows it.
+fn fps_note(cfg: &Config, hz: f64) -> String {
+    if cfg.bitrate == 0 { format!(" at {}", fps_label(cfg.fps_at(hz))) } else { String::new() }
 }
 
 fn quality_word(q: u32) -> &'static str {
@@ -216,6 +234,8 @@ impl Settings {
         let audio = AudioEditor::default();
         let custom_memory = !MEMORY_CAPS.contains(&cfg.max_memory_mb);
         let memory_text = cfg.max_memory_mb.to_string();
+        let custom_fps = !FPS_PRESETS.contains(&cfg.fps);
+        let fps_text = cfg.fps.to_string();
         Settings {
             saved: cfg.clone(),
             cfg,
@@ -230,6 +250,8 @@ impl Settings {
             updater,
             custom_memory,
             memory_text,
+            custom_fps,
+            fps_text,
         }
     }
 
@@ -240,12 +262,24 @@ impl Settings {
 
     fn general(&mut self, ui: &mut Ui, look: &Look) {
         let t3 = look.p.t3;
+        let (size, hz) = (self.screen().size, self.screen().hz);
         self.hotkey_line(ui, look);
         let lengths = with_current(&LENGTHS, self.cfg.length);
         let labels: Vec<String> = lengths.iter().map(|&l| length_label(l)).collect();
         let options: Vec<(u32, &str)> = lengths.iter().copied().zip(labels.iter().map(String::as_str)).collect();
         row(ui, look, "length", 7.0, |ui| {
             widgets::segmented(ui, look, &mut self.cfg.length, &options, None);
+            let (average, busy) = self.cfg.bytes_for(self.cfg.length as f64, size, hz);
+            let (least, most) = (size_label(average), size_label(busy));
+            let need = if least == most { least } else { format!("{least}–{most}") };
+            let at = fps_note(&self.cfg, hz);
+            let cap = self.cfg.max_memory_mb as f64 * 1_048_576.0;
+            let over = busy > cap;
+            let text = match over {
+                true => format!("≈ {need}{at}: more than the {} memory cap", memory_label(self.cfg.max_memory_mb)),
+                false => format!("≈ {need}{at}"),
+            };
+            hint(ui, text, if over { look.p.warn } else { t3 });
         });
         row(ui, look, "notes", 3.0, |ui| {
             if let Some(place) = place_picker(ui, look, self.cfg.note_position) {
@@ -293,11 +327,43 @@ impl Settings {
             }
         });
         let (size, hz) = (self.screen().size, self.screen().hz);
-        let fps = with_current(&FPS_PRESETS, self.cfg.fps);
-        let labels: Vec<String> = fps.iter().map(|&f| if f == 0 { "native".into() } else { f.to_string() }).collect();
-        let options: Vec<(u32, &str)> = fps.iter().copied().zip(labels.iter().map(String::as_str)).collect();
+        let labels: Vec<String> = FPS_PRESETS.iter().map(|&f| if f == 0 { "native".into() } else { f.to_string() }).collect();
+        let mut options: Vec<(Option<u32>, &str)> =
+            FPS_PRESETS.iter().copied().zip(labels.iter().map(String::as_str)).map(|(f, label)| (Some(f), label)).collect();
+        options.push((None, "custom"));
+        let preset = FPS_PRESETS.contains(&self.cfg.fps);
+        let mut pick = (!self.custom_fps && preset).then_some(self.cfg.fps);
         row(ui, look, "frame rate", 7.0, |ui| {
-            widgets::segmented(ui, look, &mut self.cfg.fps, &options, None);
+            if widgets::segmented(ui, look, &mut pick, &options, None).changed() {
+                self.custom_fps = pick.is_none();
+                if let Some(f) = pick {
+                    self.cfg.fps = f;
+                    self.fps_text = f.to_string();
+                } else if self.cfg.fps == 0 {
+                    // native is a preset; a custom field starts at the monitor's rate
+                    let start = hz.round().clamp(1.0, MAX_FPS as f64) as u32;
+                    self.cfg.fps = start;
+                    self.fps_text = start.to_string();
+                } else {
+                    self.fps_text = self.cfg.fps.to_string();
+                }
+            }
+            let custom = self.custom_fps;
+            widgets::reveal(ui, Id::unique("custom-fps"), custom, |ui| {
+                let typed = typed_fps(&self.fps_text).is_none();
+                let field = widgets::text_field(ui, look, &mut self.fps_text, "120", typed);
+                if field.changed() {
+                    self.fps_text.retain(|c| c.is_ascii_digit());
+                    if let Some(fps) = typed_fps(&self.fps_text) {
+                        self.cfg.fps = fps;
+                    }
+                } else if !field.has_focus() {
+                    self.fps_text = self.cfg.fps.to_string();
+                }
+                if typed_fps(&self.fps_text).is_none() {
+                    hint(ui, format!("type a whole number of fps, 1-{MAX_FPS}"), p.warn);
+                }
+            });
             let hz = hz.round();
             match self.cfg.fps {
                 0 => hint(ui, format!("{hz} fps, the monitor's refresh rate"), p.t3),
@@ -353,8 +419,9 @@ impl Settings {
         let current = Preset::of(&self.cfg);
         let (average, _) = self.cfg.rate(size, hz);
         let minute = size_label(average * 60.0);
+        let at = fps_note(&self.cfg, hz);
         let text = match self.cfg.bitrate {
-            0 => format!("≈ {minute} a minute in busy games"),
+            0 => format!("≈ {minute} a minute in busy games{at}"),
             _ => format!("≈ {minute} a minute"),
         };
         let text = match current {
@@ -420,10 +487,11 @@ impl Settings {
                 least_text if least_text == human_duration(most) => least_text,
                 least_text => format!("{least_text}–{}", human_duration(most)),
             };
+            let at = fps_note(&self.cfg, hz);
             if least >= self.cfg.length as f64 {
-                hint(ui, format!("holds ≈ {holds}"), p.t3);
+                hint(ui, format!("holds ≈ {holds}{at}"), p.t3);
             } else {
-                hint(ui, format!("holds ≈ {holds}: saves come out shorter than {}", length_label(self.cfg.length)), p.warn);
+                hint(ui, format!("holds ≈ {holds}{at}: saves come out shorter than {}", length_label(self.cfg.length)), p.warn);
             }
         });
     }
@@ -611,6 +679,8 @@ impl Pages for Settings {
         if page == Page::Video {
             self.custom_memory = false;
             self.memory_text = d.max_memory_mb.to_string();
+            self.custom_fps = !FPS_PRESETS.contains(&d.fps);
+            self.fps_text = d.fps.to_string();
         }
     }
 
@@ -635,6 +705,7 @@ impl Pages for Settings {
         !self.keys.listening()
             && glint_core::naming::pattern_problem(&self.cfg.file_name).is_none()
             && (!self.custom_memory || typed_memory(&self.memory_text).is_some())
+            && (!self.custom_fps || typed_fps(&self.fps_text).is_some())
             && !(self.cfg.encoder == Encoder::Software && self.cfg.codec != CodecName::H264)
     }
 
@@ -657,6 +728,8 @@ impl Pages for Settings {
         self.cfg = self.saved.clone();
         self.custom_memory = !MEMORY_CAPS.contains(&self.cfg.max_memory_mb);
         self.memory_text = self.cfg.max_memory_mb.to_string();
+        self.custom_fps = !FPS_PRESETS.contains(&self.cfg.fps);
+        self.fps_text = self.cfg.fps.to_string();
     }
 
     fn leave(&mut self) {
@@ -791,6 +864,28 @@ mod tests {
         }
     }
 
+    /// The labels the settings show after `n` frames, for the estimates under the controls.
+    fn labels(ctx: &egui::Context, app: &mut Frame<Settings>, width: f32, n: usize, time: &mut f64) -> Vec<String> {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut found = Vec::new();
+        for _ in 0..n {
+            *time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, WINDOW[1]))),
+                time: Some(*time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            if let Some(update) = out.platform_output.accesskit_update.take() {
+                for (_, node) in update.nodes {
+                    found.extend([node.label(), node.value()].into_iter().flatten().map(str::to_string));
+                }
+            }
+            out.textures_delta.clear();
+        }
+        found
+    }
+
     #[test]
     fn every_page_keeps_labels_clear_of_their_controls() {
         for width in [WINDOW[0], 1200.0] {
@@ -899,6 +994,59 @@ mod tests {
             out.textures_delta.clear();
         }
         assert_eq!((app.pages.cfg.quality, app.pages.cfg.effort), (20, 100), "sharper sets both");
+    }
+
+    #[test]
+    fn the_length_estimate_follows_the_frame_rate() {
+        let ctx = egui::Context::default();
+        fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Frame::new(Settings::new(Config::default(), None, no_updates()), (WINDOW, WINDOW));
+        app.go(Page::General);
+        let mut time = 0.0;
+        let text = labels(&ctx, &mut app, WINDOW[0], 30, &mut time);
+        let fps: Vec<&String> = text.iter().filter(|t| t.contains("fps")).collect();
+        assert!(fps.iter().any(|t| t.contains("60 fps")), "the length estimate says the frame rate: {fps:?}");
+
+        app.pages.cfg.fps = 120;
+        let text = labels(&ctx, &mut app, WINDOW[0], 2, &mut time);
+        let fps: Vec<&String> = text.iter().filter(|t| t.contains("fps")).collect();
+        assert!(fps.iter().any(|t| t.contains("120 fps")), "and follows it: {fps:?}");
+    }
+
+    #[test]
+    fn the_frame_rate_offers_144_and_a_field_of_your_own() {
+        assert_eq!(FPS_PRESETS, [0, 30, 60, 120, 144]);
+        assert_eq!(typed_fps("120"), Some(120));
+        assert_eq!(typed_fps("240"), Some(240));
+        assert_eq!(typed_fps("1"), Some(1));
+        assert_eq!(typed_fps("0"), None, "0 is the native preset");
+        assert_eq!(typed_fps("241"), None);
+        assert_eq!(typed_fps(""), None);
+
+        // a rate typed into config.toml shows in its own field, not on a preset
+        let custom = Config { fps: 165, ..Config::default() };
+        let mut app = Frame::new(Settings::new(custom, None, no_updates()), (WINDOW, WINDOW));
+        assert!(app.pages.custom_fps);
+        assert_eq!(app.pages.fps_text, "165");
+        app.go(Page::Video);
+        let ctx = egui::Context::default();
+        fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let text = labels(&ctx, &mut app, WINDOW[0], 30, &mut time);
+        for option in ["native", "30", "60", "120", "144", "custom"] {
+            assert!(text.iter().any(|t| t == option), "{option}: {text:?}");
+        }
+        assert!(text.iter().any(|t| t == "165"), "the custom rate shows in its field: {text:?}");
+
+        app.pages.fps_text = "0".into();
+        assert!(!app.pages.can_save(), "a custom rate of 0 is refused");
+        app.pages.fps_text = "200".into();
+        assert!(app.pages.can_save());
+        app.pages.reset(Page::Video);
+        assert!(!app.pages.custom_fps);
+        assert_eq!(app.pages.fps_text, "60");
     }
 
     #[test]
