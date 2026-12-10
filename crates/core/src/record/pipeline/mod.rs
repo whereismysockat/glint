@@ -240,8 +240,8 @@ pub struct Parts<B: Backend> {
     pub clicks: Option<ClickCapture<B::Mouse>>,
     pub keys: Option<KeyCapture<B::Keys>>,
     /// When set, a still screen only gets a frame this often (100 ns units) instead of one per
-    /// slot: afterglow's replay buffer does not need a constant frame rate, and encoding every
-    /// duplicate costs a full-frame copy and an encode each time. `None` keeps every slot.
+    /// slot: encoding every duplicate costs a full-frame copy and an encode each time. Short
+    /// motion gaps are still filled. `None` keeps every slot (a fixed frame rate).
     pub keepalive: Option<i64>,
     /// Told to the user when recording starts; see [`Recorder::notices`].
     pub notices: Vec<String>,

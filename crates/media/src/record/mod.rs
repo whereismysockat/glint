@@ -82,8 +82,8 @@ pub struct Params {
     pub track_names: Vec<String>,
     pub path: PathBuf,
     /// A still screen is re-encoded this often (100 ns units), not every slot; `None` keeps the
-    /// constant frame rate. The replay buffer uses this: duplicate frames cost full-frame copies
-    /// and encodes, and a held frame carries the same picture for less.
+    /// constant frame rate. Duplicate frames cost full-frame copies and encodes, and a held frame
+    /// carries the same picture for less. Short motion gaps are still filled.
     pub keepalive: Option<i64>,
     /// The encoder the caller wants, or the environment's test override; see [`Force`].
     pub force: Force,

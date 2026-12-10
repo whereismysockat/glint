@@ -16,10 +16,6 @@ use crate::config::Config;
 use crate::mux;
 
 const SECOND: i64 = 10_000_000;
-/// A still screen is re-encoded this often: often enough that a save misses at most a tenth of a
-/// second of it, rarely enough that an idle buffer costs almost nothing. Duplicates would cost a
-/// full-frame copy and an encode every slot.
-const KEEPALIVE: i64 = SECOND / 10;
 
 /// The window to tell, sendable to the pipeline's threads.
 #[derive(Clone, Copy)]
@@ -99,7 +95,7 @@ impl Buffer {
             track_names: cfg.audio_track_names.clone(),
             // nothing is written there: packets go to the buffer
             path: std::env::temp_dir().join("afterglow-buffer.mp4"),
-            keepalive: Some(KEEPALIVE),
+            keepalive: (!cfg.fixed_frame_rate).then_some(SECOND / 10),
             force: cfg.force(),
         };
         let length = cfg.length as i64 * SECOND;

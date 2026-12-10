@@ -40,6 +40,8 @@ pub struct Config {
     /// File name pattern without the extension; see [`crate::naming::expand`].
     pub file_name: String,
     pub fps: u32,
+    /// Encode every frame at `fps`; false removes still frames to save GPU and output.
+    pub fixed_frame_rate: bool,
     pub codec: CodecName,
     pub quality: u32,
     pub effort: u32,
@@ -231,6 +233,7 @@ impl Default for Config {
             output_dir: String::new(),
             file_name: GLINT.default.into(),
             fps: 0,
+            fixed_frame_rate: true,
             codec: CodecName::H264,
             quality: 22,
             effort: 50,
@@ -484,6 +487,10 @@ file_name = {file_name}
 # Frame rate cap. 0 = the native refresh rate of the monitor being recorded.
 fps = {fps}
 
+# Encode every frame at that rate (true), or remove still frames to save GPU and output (false).
+# Short gaps in motion are filled either way, so a missed capture slot doesn't turn into a hold.
+fixed_frame_rate = {fixed_frame_rate}
+
 # "h264" plays everywhere; "hevc" is ~30% smaller at the same quality (Telegram, Discord,
 # browsers with hardware decoding, VLC/mpv).
 codec = "{codec}"
@@ -609,6 +616,7 @@ update_beta = {update_beta}
             output_dir = q(&self.output_dir),
             file_name = q(&self.file_name),
             fps = self.fps,
+            fixed_frame_rate = self.fixed_frame_rate,
             quality = self.quality,
             effort = self.effort,
             draw_cursor = self.draw_cursor,
@@ -708,6 +716,7 @@ mod tests {
             output_dir: r#"D:\clips\"quoted" dir\"#.into(),
             file_name: "{app}/clip {date} at {time}".into(),
             fps: 60,
+            fixed_frame_rate: false,
             codec: CodecName::Hevc,
             quality: 18,
             effort: 75,
@@ -755,6 +764,17 @@ mod tests {
         let back: Config = toml::from_str(&cfg.render()).unwrap();
         assert_eq!(back, cfg);
         assert_eq!(toml::from_str::<Config>(&Config::default().render()).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn fixed_frame_rate_round_trips_and_old_files_keep_every_frame() {
+        for fixed in [false, true] {
+            let cfg = Config { fixed_frame_rate: fixed, ..Config::default() };
+            let back = Config::parse(&cfg.render()).unwrap();
+            assert_eq!(back.fixed_frame_rate, fixed);
+        }
+        let old = Config::parse("fps = 60").unwrap();
+        assert!(old.fixed_frame_rate, "old files keep every frame");
     }
 
     #[test]

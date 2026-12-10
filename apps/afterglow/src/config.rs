@@ -55,6 +55,8 @@ pub struct Config {
     pub monitor: u32,
     /// 0: the monitor's refresh rate.
     pub fps: u32,
+    /// Encode every frame at `fps`; false removes still frames to save GPU and output.
+    pub fixed_frame_rate: bool,
     pub codec: CodecName,
     /// Which encoder records: the GPU's, the CPU's, or whichever the machine has.
     pub encoder: Encoder,
@@ -89,6 +91,7 @@ impl Default for Config {
             file_name: NAMES.default.into(),
             monitor: 0,
             fps: 60,
+            fixed_frame_rate: false,
             // hevc and av1 need a decoder windows doesn't ship to be played or trimmed: opt in
             codec: CodecName::H264,
             encoder: Encoder::Auto,
@@ -267,6 +270,11 @@ monitor = {monitor}
 # Frames per second (0: the monitor's refresh rate) and "h264", "hevc" (about 30 % smaller) or
 # "av1" (about 50 % smaller; needs a GPU that encodes it).
 fps = {fps}
+
+# Encode every frame at that rate (true), or remove still frames to save GPU and output (false).
+# Short gaps in motion are filled either way, so a missed capture slot doesn't turn into a hold.
+fixed_frame_rate = {fixed_frame_rate}
+
 codec = "{codec}"
 
 # Which encoder records: "auto" takes the GPU's when it can and the CPU's when not, "hardware"
@@ -315,6 +323,7 @@ audio_track_names = [{names}]
             file_name = q(&self.file_name),
             monitor = self.monitor,
             fps = self.fps,
+            fixed_frame_rate = self.fixed_frame_rate,
             encoder = encoder,
             bitrate = self.bitrate,
             quality = self.quality,
@@ -412,6 +421,7 @@ mod tests {
             file_name: "{app}/{app} {title}_{date}".into(),
             monitor: 2,
             fps: 0,
+            fixed_frame_rate: false,
             codec: CodecName::Hevc,
             encoder: Encoder::Hardware,
             bitrate: 0,

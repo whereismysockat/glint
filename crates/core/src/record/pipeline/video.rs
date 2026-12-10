@@ -117,6 +117,26 @@ impl<T> Video<T> {
         Ok(())
     }
 
+    /// Fills the slots of a short gap with the pending image: motion jitter or a capture slot
+    /// that was missed should not show up as a long hold. `slots` is the widest total gap (in
+    /// output slots) that counts as a gap; a still stretch is left to the keepalive.
+    fn fill_short<F, O>(&mut self, frames: &mut F, output: &mut O, t: i64, slots: i64) -> Result<(), String>
+    where
+        F: Frames<Frame = T>,
+        O: Output<Frame = T>,
+    {
+        if slots > 0
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, ps)| self.slot(t) > *ps && self.slot(t) - *ps <= slots)
+        {
+            self.fill_before(frames, output, t)?;
+        }
+
+        Ok(())
+    }
+
     /// A still screen is due a keepalive frame: one every `period` (100 ns units), not one per
     /// slot. It keeps the replay buffer's end near the wall clock without encoding duplicates.
     fn keepalive_due(&self, t: i64, period: i64) -> bool {
@@ -228,6 +248,14 @@ where
         },
     };
     let tick = Duration::from_secs_f64(1.0 / fps).min(IDLE);
+    // Gaps shorter than the still interval are jitter or a capture slot that was missed; a
+    // still stretch is what the keepalive is for. Fill up to half a still interval, and at least
+    // three slots, so it works the same at 30, 60 or 240 fps without ever filling a whole still.
+    let fill_slots = keepalive.map_or(0, |period| {
+        let grid = 1e7 / fps.max(1.0);
+        let still = (period as f64 / grid).round().max(1.0) as i64;
+        (still - 1).clamp(0, (still / 2).max(3))
+    });
     let mut placer = AudioPlacer::default();
     let mut early_audio: Vec<(i64, Vec<Vec<i16>>)> = Vec::new();
     let mut audio_open = tracks > 0;
@@ -299,10 +327,11 @@ where
             }
             Some(Event::Frame { image, at, cursor }) => {
                 let t = lock(ctl.pauses).active(at);
-                if keepalive.is_none()
-                    && let Some(t) = t
-                {
-                    v.fill_before(frames, output, t)?;
+                if let Some(t) = t {
+                    match keepalive {
+                        Some(_) => v.fill_short(frames, output, t, fill_slots)?,
+                        None => v.fill_before(frames, output, t)?,
+                    }
                 }
                 if let Some(image) = image {
                     frames.latch(&image)?;

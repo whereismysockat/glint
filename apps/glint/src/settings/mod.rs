@@ -236,6 +236,7 @@ mod tests {
             let (app, frame) = (&mut self.app, &mut self.frame);
             let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, frame));
             self.tree = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
+            out.textures_delta.clear();
             out.shapes.iter().find_map(|c| match &c.shape {
                 egui::epaint::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
                 _ => None,

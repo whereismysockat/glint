@@ -444,8 +444,20 @@ impl App {
     fn reload(&mut self) {
         match Config::load() {
             Ok(cfg) => {
-                let recording =
-                    |c: &Config| (c.monitor, c.fps, c.codec, c.encoder, c.bitrate, c.quality, c.effort, c.audio_sources.clone(), c.audio_track_names.clone());
+                let recording = |c: &Config| {
+                    (
+                        c.monitor,
+                        c.fps,
+                        c.fixed_frame_rate,
+                        c.codec,
+                        c.encoder,
+                        c.bitrate,
+                        c.quality,
+                        c.effort,
+                        c.audio_sources.clone(),
+                        c.audio_track_names.clone(),
+                    )
+                };
                 let restart = recording(&cfg) != recording(&self.cfg);
                 let hotkey = cfg.save_hotkey != self.cfg.save_hotkey;
                 let updates = (cfg.update_mode, cfg.update_beta) != (self.cfg.update_mode, self.cfg.update_beta);

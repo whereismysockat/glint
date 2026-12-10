@@ -126,7 +126,7 @@ fn encode<O: Output<Frame = u32>>(
     now: fn() -> i64,
     tracks: usize,
 ) -> Run {
-    encode_with(frames, output, events, pauses, abort, now, None, tracks)
+    encode_with(frames, output, events, pauses, abort, now, 10.0, None, tracks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,6 +137,7 @@ fn encode_with<O: Output<Frame = u32>>(
     pauses: Pauses,
     abort: bool,
     now: fn() -> i64,
+    fps: f64,
     keepalive: Option<i64>,
     tracks: usize,
 ) -> Run {
@@ -149,7 +150,7 @@ fn encode_with<O: Output<Frame = u32>>(
     let abort = AtomicBool::new(abort);
     let pauses = Mutex::new(pauses);
     let ctl = Control { abort: &abort, pauses: &pauses, now, clicks: Clicks::Off, keys: video::Keys::Off };
-    let stats = video::run(frames, output, &rx, &free_tx, &ctl, 10.0, keepalive, tracks);
+    let stats = video::run(frames, output, &rx, &free_tx, &ctl, fps, keepalive, tracks);
     Run { stats, freed: free_rx.try_iter().collect() }
 }
 
@@ -183,6 +184,72 @@ fn frames_snap_to_the_grid_and_merge_per_slot() {
     assert_eq!(log.video, vec![(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS), (3, 300 * MS, 100 * MS)]);
     assert_eq!(log.contents, vec![(Some(1), Some((2, 2))), (Some(0), None), (Some(0), None), (Some(0), Some((5, 5)))]);
     assert!(log.finished);
+}
+
+#[test]
+fn short_gaps_are_filled_at_any_frame_rate() {
+    for fps in [30.0_f64, 60.0, 120.0] {
+        let at = |slot: i64| (slot as f64 * (1e7 / fps)).round() as i64;
+        let still = (fps / 10.0).round() as i64; // 100 ms
+        let events = vec![
+            frame(Some(0), 0, None),
+            frame(Some(1), at(2), None),
+            frame(Some(2), at(2 + still), None),
+            Event::End { at: at(4 + still) },
+        ];
+        let log = Shared::default();
+        let mut frames = FakeFrames::new(&log);
+        let run = encode_with(
+            &mut frames,
+            &mut FakeOutput { log: log.clone() },
+            events,
+            Pauses::default(),
+            false,
+            || 0,
+            fps,
+            Some(100 * MS),
+            0,
+        );
+        assert!(run.stats.is_ok(), "{fps} fps: {:?}", run.stats);
+        let log = get(&log);
+        assert_eq!(
+            log.video,
+            [
+                (0, 0, at(1)),
+                (1, at(1), at(2) - at(1)),
+                (2, at(2), at(2 + still) - at(2)),
+                (3, at(2 + still), at(4 + still) - at(2 + still)),
+            ],
+            "{fps} fps: the 2-slot gap is filled, the 100 ms still is not"
+        );
+        assert_eq!(log.contents.iter().map(|c| c.0).collect::<Vec<_>>(), [Some(0), Some(0), Some(1), Some(2)]);
+    }
+}
+
+#[test]
+fn a_still_rate_close_to_the_frame_rate_keeps_its_holds() {
+    let at = |slot: i64| (slot as f64 * (1e7_f64 / 60.0)).round() as i64;
+    let events = vec![
+        frame(Some(0), 0, None),
+        frame(Some(1), at(2), None),
+        Event::End { at: at(4) },
+    ];
+    let log = Shared::default();
+    let mut frames = FakeFrames::new(&log);
+    let run = encode_with(
+        &mut frames,
+        &mut FakeOutput { log: log.clone() },
+        events,
+        Pauses::default(),
+        false,
+        || 0,
+        60.0,
+        Some(at(2)), // 30 fps stills: a 33 ms hold is intended, not a gap
+        0,
+    );
+    assert!(run.stats.is_ok());
+    let log = get(&log);
+    assert_eq!(log.video, [(0, 0, at(2)), (1, at(2), at(4) - at(2))]);
 }
 
 #[test]

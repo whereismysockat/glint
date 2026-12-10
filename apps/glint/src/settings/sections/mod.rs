@@ -74,18 +74,19 @@ impl Section {
             }
             Section::Recording => {
                 n(a.fps == b.fps)
+                    + n(a.fixed_frame_rate == b.fixed_frame_rate)
                     + n(a.codec == b.codec)
                     + n(a.quality == b.quality)
                     + n(a.effort == b.effort)
                     + n(a.countdown == b.countdown)
-                    + n(a.indicator_inside == b.indicator_inside)
                     + n(a.draw_cursor == b.draw_cursor)
                     + n(a.open_trimmer == b.open_trimmer)
                     + n(a.after_trim == b.after_trim)
             }
             // "in the video" is one row for both overlays' modes
             Section::Overlays => {
-                n(a.click_highlights == b.click_highlights)
+                n(a.indicator_inside == b.indicator_inside)
+                    + n(a.click_highlights == b.click_highlights)
                     + n(a.keystrokes == b.keystrokes)
                     + n(a.keystroke_position == b.keystroke_position)
                     + n(a.clicks == b.clicks && a.keystrokes_mode == b.keystrokes_mode)
@@ -140,16 +141,17 @@ impl Section {
             }
             Section::Recording => {
                 cfg.fps = d.fps;
+                cfg.fixed_frame_rate = d.fixed_frame_rate;
                 cfg.codec = d.codec;
                 cfg.quality = d.quality;
                 cfg.effort = d.effort;
                 cfg.countdown = d.countdown;
-                cfg.indicator_inside = d.indicator_inside;
                 cfg.draw_cursor = d.draw_cursor;
                 cfg.open_trimmer = d.open_trimmer;
                 cfg.after_trim = d.after_trim;
             }
             Section::Overlays => {
+                cfg.indicator_inside = d.indicator_inside;
                 cfg.click_highlights = d.click_highlights;
                 cfg.clicks = d.clicks;
                 cfg.keystrokes = d.keystrokes;

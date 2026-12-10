@@ -95,6 +95,18 @@ impl SettingsApp {
             };
             hint(ui, text, t3);
         });
+        row(ui, look, "fixed frame rate", 1.0, |ui| {
+            let mut fixed = self.cfg.fixed_frame_rate;
+            let label = if fixed { "on" } else { "off" };
+            widgets::toggle(ui, look, &mut fixed, label);
+            self.cfg.fixed_frame_rate = fixed;
+            let text = if fixed {
+                "every frame at the frame rate is encoded"
+            } else {
+                "still frames are removed; motion stays at the frame rate"
+            };
+            hint(ui, text, t3);
+        });
         row(ui, look, "codec", 7.0, |ui| {
             let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc"), (CodecName::Av1, "av1")];
             widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(224.0));
@@ -132,17 +144,6 @@ impl SettingsApp {
                 hint(ui, "esc or the record hotkey cancels it", t3);
             });
         });
-        row(ui, look, "frame overlay", 7.0, |ui| {
-            let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
-            widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
-            let text = match self.cfg.indicator_inside {
-                IndicatorInside::Hide => "nothing is drawn around the recorded area",
-                IndicatorInside::Show => {
-                    "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
-                }
-            };
-            hint(ui, text, t3);
-        });
         let text = if self.cfg.draw_cursor { "shown in captures" } else { "hidden" };
         toggle_row(ui, look, "mouse cursor", &mut self.cfg.draw_cursor, text);
         toggle_row(ui, look, "when it stops", &mut self.cfg.open_trimmer, "open the trimmer");
@@ -162,9 +163,21 @@ impl SettingsApp {
         });
     }
 
-    /// Click highlights and keystrokes: what's drawn over the video rather than how it's encoded.
+    /// Click highlights, keystrokes and the recording frame: what's drawn over the video or around
+    /// the recorded area, rather than how it's encoded.
     pub(in crate::settings) fn overlays_page(&mut self, ui: &mut Ui, look: &Look) {
         let t3 = look.p.t3;
+        row(ui, look, "frame overlay", 7.0, |ui| {
+            let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
+            widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
+            let text = match self.cfg.indicator_inside {
+                IndicatorInside::Hide => "nothing is drawn around the recorded area",
+                IndicatorInside::Show => {
+                    "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
+                }
+            };
+            hint(ui, text, t3);
+        });
         let text = if self.cfg.click_highlights { "a ripple on every click" } else { "off" };
         toggle_row(ui, look, "click highlights", &mut self.cfg.click_highlights, text);
         row(ui, look, "keystrokes", 7.0, |ui| {

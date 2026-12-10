@@ -305,6 +305,18 @@ impl Settings {
                 _ => {}
             }
         });
+        row(ui, look, "fixed frame rate", 1.0, |ui| {
+            let mut fixed = self.cfg.fixed_frame_rate;
+            let label = if fixed { "on" } else { "off" };
+            widgets::toggle(ui, look, &mut fixed, label);
+            self.cfg.fixed_frame_rate = fixed;
+            let text = if fixed {
+                "every frame at the frame rate is encoded"
+            } else {
+                "still frames are removed; motion stays at the frame rate"
+            };
+            hint(ui, text, p.t3);
+        });
         row(ui, look, "codec", 7.0, |ui| {
             let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc"), (CodecName::Av1, "av1")];
             widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(224.0));
@@ -507,6 +519,7 @@ impl Settings {
             Page::Video => {
                 n(a.monitor == b.monitor)
                     + n(a.fps == b.fps)
+                    + n(a.fixed_frame_rate == b.fixed_frame_rate)
                     + n(a.codec == b.codec)
                     + n(a.encoder == b.encoder)
                     + n(a.bitrate == b.bitrate)
@@ -573,6 +586,7 @@ impl Pages for Settings {
             Page::Video => {
                 c.monitor = d.monitor;
                 c.fps = d.fps;
+                c.fixed_frame_rate = d.fixed_frame_rate;
                 c.codec = d.codec;
                 c.encoder = d.encoder;
                 c.bitrate = d.bitrate;
