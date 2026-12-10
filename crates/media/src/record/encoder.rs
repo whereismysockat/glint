@@ -33,6 +33,12 @@ use super::{Ctx, Params};
 /// 192 kbps, one of the four rates the media foundation aac encoder accepts.
 pub(super) const AAC_BYTES_PER_SECOND: u32 = 24_000;
 
+/// Full-size textures the encoder's sample pool starts with and may grow to: enough for the
+/// frame being composed, the one being written and a few the encoder is still reading. Every
+/// one is a full frame in VRAM, so the cap matters more than a deep queue does: the pipeline
+/// already holds the encoder back rather than piling frames up in front of it.
+const SAMPLE_POOL: (u32, u32) = (3, 6);
+
 pub(super) fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
@@ -73,7 +79,7 @@ pub(super) struct SinkWriter {
 
 impl Composer {
     /// The frame compositor on `gpu`'s device, reading the capture ring behind `handles`;
-    /// frames are samples of [`input_type`] for `route`, from a pool of up to 16.
+    /// frames are samples of [`input_type`] for `route`, from a pool of up to [`SAMPLE_POOL`].
     pub(super) unsafe fn new(p: &Params, handles: &[HANDLE], gpu: Gpu, route: Route) -> Result<Composer, String> {
         unsafe {
             let (input, matrix) = (route.input, matrix(route, p.region.h as u32));
@@ -162,7 +168,8 @@ impl Composer {
                 let aattrs = attributes(2)?;
                 aattrs.SetUINT32(&MF_SA_D3D11_BINDFLAGS, bind.0 as u32).ctx("attr")?;
                 aattrs.SetUINT32(&MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT.0 as u32).ctx("attr")?;
-                pooled = alloc.InitializeSampleAllocatorEx(4, 16, &aattrs, &in_t).ctx("InitializeSampleAllocatorEx");
+                let (initial, max) = SAMPLE_POOL;
+                pooled = alloc.InitializeSampleAllocatorEx(initial, max, &aattrs, &in_t).ctx("InitializeSampleAllocatorEx");
                 if pooled.is_ok() {
                     break;
                 }

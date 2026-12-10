@@ -29,7 +29,9 @@ use super::mouse::{self, Hook};
 use super::{Ctx, Params, audio};
 
 /// Shared textures between capture and encoder; capture drops frames only if all are busy.
-pub(super) const RING: usize = 6;
+/// Each is a full-size BGRA image, so the ring is kept small: the one being filled, the one the
+/// encoder is copying out, and two for a capture or encoder that fell a frame behind.
+pub(super) const RING: usize = 4;
 pub(super) const INFINITE: u32 = u32::MAX;
 
 /// Records with the sink writer encoding and muxing in one.
