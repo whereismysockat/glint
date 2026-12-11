@@ -134,6 +134,16 @@ impl Resampler {
             self.last = at(n);
         }
     }
+
+    /// How many frames [`process`](Self::process) would write for `frames` in, without writing
+    /// them: where a packet starts when it is placed by the clock it was read on.
+    pub(super) fn frames(&self, frames: usize) -> i64 {
+        if self.step == 1.0 {
+            return frames as i64;
+        }
+        let n = frames as f64;
+        if n <= self.pos { 0 } else { ((n - self.pos) / self.step).ceil() as i64 }
+    }
 }
 
 #[derive(Default)]
@@ -156,10 +166,6 @@ impl Mix {
         for (d, s) in self.buf.range_mut(at..).zip(samples) {
             *d += s;
         }
-    }
-
-    pub(super) fn base(&self) -> i64 {
-        self.base
     }
 
     pub fn take(&mut self, upto: i64) -> Vec<f32> {
@@ -189,6 +195,9 @@ pub fn mix_tracks(sources: &[Vec<f32>], gains: &[f32], tracks: &[Vec<usize>]) ->
 }
 
 /// loopback delivers no packets while nothing plays, so packets are placed by their timestamps.
+/// A device's stamp can't always be trusted, though: a usb endpoint can report its clock more than
+/// a second ahead of the qpc, and a packet can't start after the moment it was read. Such a packet,
+/// and one with no stamp at all, is placed by the clock it was read on instead.
 pub struct Placement {
     resampler: Resampler,
     next: Option<i64>,
@@ -200,15 +209,24 @@ impl Placement {
         Placement { resampler: Resampler::new(rate), next: None, scratch: Vec::new() }
     }
 
-    pub fn push(&mut self, at: Option<i64>, stereo: &[f32], discontinuity: bool, mix: &mut Mix) {
-        let pos = match (self.next, at) {
-            (Some(next), Some(at)) if !discontinuity && (at - next).abs() <= RESYNC_FRAMES => next,
-            (Some(next), None) if !discontinuity => next,
-            (_, at) => {
-                self.resampler.reset();
-                at.or(self.next).unwrap_or(mix.base())
-            }
+    /// `at`: the packet's timestamp (frames since the recording's start), when the device gave
+    /// one; `read`: the same clock at the time the packet was read.
+    pub fn push(&mut self, at: Option<i64>, read: i64, stereo: &[f32], discontinuity: bool, mix: &mut Mix) {
+        let read_clock = at.is_none_or(|at| at > read + RESYNC_FRAMES);
+        let anchor = match at {
+            Some(at) if !read_clock => at,
+            // a packet read now ended now: its start is that far back
+            _ => read - self.resampler.frames(stereo.len() / 2),
         };
+        let (pos, jump) = match self.next {
+            Some(next) if !discontinuity && (anchor - next).abs() <= RESYNC_FRAMES => (next, false),
+            // a batch read late: carry on from where the stream is instead of starting over
+            Some(next) if read_clock && anchor < next => (next, false),
+            _ => (anchor, true),
+        };
+        if jump {
+            self.resampler.reset();
+        }
         self.scratch.clear();
         self.resampler.process(stereo, &mut self.scratch);
         mix.add(pos, &self.scratch);
@@ -280,7 +298,6 @@ mod tests {
         assert_eq!(one(&mut m, 3), [16384, -16384, 32767, -24575, 8192, 8192]);
         m.add(2, &[1.0, 1.0, 0.5, 0.5]);
         assert_eq!(one(&mut m, 5), [16384, 16384, 0, 0]);
-        assert_eq!(m.base(), 5);
     }
 
     #[test]
@@ -306,9 +323,9 @@ mod tests {
         let mut m = Mix::default();
         let mut p = Placement::new(48_000);
         let packet = vec![0.5f32; 2 * 480];
-        p.push(Some(0), &packet, false, &mut m);
-        p.push(Some(470), &packet, false, &mut m);
-        p.push(Some(48_960), &packet, false, &mut m);
+        p.push(Some(0), 480, &packet, false, &mut m);
+        p.push(Some(470), 960, &packet, false, &mut m);
+        p.push(Some(48_960), 49_440, &packet, false, &mut m);
         let out = m.take(48_960 + 480);
         let frame = |i: usize| out[2 * i];
         assert_eq!((frame(0), frame(959)), (0.5, 0.5));
@@ -317,8 +334,32 @@ mod tests {
 
         let mut m = Mix::default();
         let mut p = Placement::new(48_000);
-        p.push(Some(0), &[0.5; 4], false, &mut m);
-        p.push(Some(10), &[0.5; 4], true, &mut m);
+        p.push(Some(0), 480, &[0.5; 4], false, &mut m);
+        p.push(Some(10), 490, &[0.5; 4], true, &mut m);
         assert_eq!(m.take(12)[2 * 2..2 * 10], [0.0; 16]);
+    }
+
+    #[test]
+    fn a_stamp_ahead_of_the_read_clock_is_placed_by_the_read_clock() {
+        let mut m = Mix::default();
+        let mut p = Placement::new(48_000);
+        let packet = vec![0.5f32; 2 * 480];
+        // a usb endpoint can report its clock more than a second ahead of the qpc
+        p.push(Some(48_000 * 3), 480, &packet, false, &mut m);
+        let out = m.take(480);
+        assert_eq!((out[0], out[2 * 479]), (0.5, 0.5), "it is placed where it was read, not 3 s later");
+    }
+
+    #[test]
+    fn a_packet_without_a_stamp_keeps_its_place_on_the_read_clock() {
+        let mut m = Mix::default();
+        let mut p = Placement::new(48_000);
+        let packet = vec![0.5f32; 2 * 480];
+        let _ = m.take(47_040);
+        // process loopback gives no timestamp: the packet ends where it was read
+        p.push(None, 48_480, &packet, false, &mut m);
+        let out = m.take(49_440);
+        assert_eq!(out[2 * 959], 0.0, "the silence before it is kept");
+        assert_eq!(out[2 * 960], 0.5, "it starts where it was read");
     }
 }

@@ -17,6 +17,7 @@ use windows::core::{HSTRING, Interface, Ref, implement};
 
 use super::Ctx;
 use super::apps::{Proc, processes, roots};
+use super::win::{hns, qpc};
 
 const BUFFER: i64 = HNS / 2;
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -230,6 +231,7 @@ unsafe fn format_of(wf: *const WAVEFORMATEX) -> Result<Format, String> {
 
 impl Client {
     unsafe fn read(&mut self, origin: i64, mix: &mut Mix, scratch: &mut Vec<f32>) -> windows::core::Result<()> {
+        let read = hns_to_frames(hns(qpc()) - origin);
         unsafe {
             while self.capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags, mut at) = (std::ptr::null_mut(), 0u32, 0u32, 0u64);
@@ -246,7 +248,7 @@ impl Client {
                 let at = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && at != 0)
                     .then(|| hns_to_frames(at as i64 - origin));
                 let gap = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
-                self.placement.push(at, scratch, gap, mix);
+                self.placement.push(at, read, scratch, gap, mix);
             }
             Ok(())
         }
